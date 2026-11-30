@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ديـــوني</string>
+    <string name="notification_channel_name">تذكيرات سداد الديون</string>
+    <string name="notification_channel_desc">إشعارات محلية لتذكيرك بمواعيد سداد واستحقاق الديون</string>
+</resources>

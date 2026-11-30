@@ -1,0 +1,179 @@
+package com.duyuni.app.util
+
+import com.duyuni.app.model.AppCurrency
+import com.duyuni.app.model.DueState
+import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+object Formatters {
+
+    // Ensures Western digits (0-9) even if system locale is Arabic
+    private val decimalSymbols = DecimalFormatSymbols(Locale.US)
+    private val dzdFormat = DecimalFormat("#,##0.##", decimalSymbols)
+    private val dzdFormatZeroDecimals = DecimalFormat("#,##0", decimalSymbols)
+
+    fun formatDzd(
+        amount: Double,
+        language: String = AppLanguageManager.currentLanguage.value
+    ): String {
+        return formatCurrency(amount, "DZD", language)
+    }
+
+    fun formatCurrency(
+        amount: Double,
+        currencyCode: String,
+        language: String = AppLanguageManager.currentLanguage.value
+    ): String {
+        val hasDecimals = (amount % 1.0) != 0.0
+        val formattedNumber = if (hasDecimals) {
+            dzdFormat.format(amount)
+        } else {
+            dzdFormatZeroDecimals.format(amount)
+        }
+        val currency = AppCurrency.fromCode(currencyCode)
+        val symbol = if (language == AppLanguageManager.LANG_ARABIC) currency.symbolAr else currency.symbolEn
+        return "$formattedNumber $symbol"
+    }
+
+    fun maskIfHidden(formatted: String, isHidden: Boolean): String {
+        return if (isHidden) "******" else formatted
+    }
+
+    fun formatDate(
+        timestamp: Long,
+        language: String = AppLanguageManager.currentLanguage.value
+    ): String {
+        val locale = when (language) {
+            AppLanguageManager.LANG_FRENCH -> Locale.FRENCH
+            AppLanguageManager.LANG_ARABIC -> Locale("ar")
+            else -> Locale.US
+        }
+        val sdf = SimpleDateFormat("dd MMM yyyy", locale)
+        val formatted = sdf.format(Date(timestamp))
+        // Ensure any Eastern Arabic digits in date are converted to Western digits (0-9)
+        return toWesternDigits(formatted)
+    }
+
+    fun formatShortDate(
+        timestamp: Long,
+        language: String = AppLanguageManager.currentLanguage.value
+    ): String {
+        val sdf = SimpleDateFormat("dd/MM/yyyy", Locale.US)
+        return sdf.format(Date(timestamp))
+    }
+
+    fun toWesternDigits(input: String): String {
+        val builder = java.lang.StringBuilder(input.length)
+        for (char in input) {
+            when (char) {
+                '٠' -> builder.append('0')
+                '١' -> builder.append('1')
+                '٢' -> builder.append('2')
+                '٣' -> builder.append('3')
+                '٤' -> builder.append('4')
+                '٥' -> builder.append('5')
+                '٦' -> builder.append('6')
+                '٧' -> builder.append('7')
+                '٨' -> builder.append('8')
+                '٩' -> builder.append('9')
+                else -> builder.append(char)
+            }
+        }
+        return builder.toString()
+    }
+
+    fun normalizePhoneNumber(rawPhone: String): String {
+        if (rawPhone.isBlank()) return ""
+        // Remove spaces, hyphens, parentheses, dots
+        var cleaned = rawPhone.replace(Regex("[\\s\\-\\(\\)\\.]"), "").trim()
+        // If it starts with 00, replace with +
+        if (cleaned.startsWith("00")) {
+            cleaned = "+" + cleaned.substring(2)
+        }
+        return cleaned
+    }
+
+    fun calculateDueState(dueDate: Long?, isPaid: Boolean): Pair<DueState, Long?> {
+        if (isPaid) return Pair(DueState.PAID, null)
+        if (dueDate == null) return Pair(DueState.NO_DUE_DATE, null)
+
+        val todayCal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val dueCal = Calendar.getInstance().apply {
+            timeInMillis = dueDate
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+
+        val diffMillis = dueCal.timeInMillis - todayCal.timeInMillis
+        val diffDays = TimeUnit.MILLISECONDS.toDays(diffMillis)
+
+        return when {
+            diffDays < 0 -> Pair(DueState.OVERDUE, -diffDays)
+            diffDays == 0L -> Pair(DueState.DUE_TODAY, 0L)
+            else -> Pair(DueState.UPCOMING, diffDays)
+        }
+    }
+
+    fun getDueStatusText(
+        dueState: DueState,
+        daysDiff: Long?,
+        dueDate: Long?,
+        strings: AppStrings = AppStringsProvider.get(AppLanguageManager.currentLanguage.value)
+    ): String {
+        return when (dueState) {
+            DueState.PAID -> strings.paidInFull
+            DueState.OVERDUE -> {
+                val days = daysDiff ?: 0L
+                if (days == 1L) {
+                    strings.overdueByOneDay
+                } else {
+                    String.format(strings.overdueByDays, days)
+                }
+            }
+            DueState.DUE_TODAY -> strings.dueToday
+            DueState.UPCOMING -> {
+                val days = daysDiff ?: 0L
+                when (days) {
+                    1L -> strings.dueTomorrow
+                    else -> String.format(strings.dueInDays, days)
+                }
+            }
+            DueState.NO_DUE_DATE -> strings.noDueDateSet
+        }
+    }
+
+    fun formatTransactionCount(
+        count: Int,
+        language: String = AppLanguageManager.currentLanguage.value
+    ): String {
+        return when (language) {
+            AppLanguageManager.LANG_ARABIC -> {
+                when {
+                    count == 0 -> "0 معاملة"
+                    count == 1 -> "1 معاملة"
+                    count == 2 -> "2 معاملتان"
+                    count in 3..10 -> "$count معاملات"
+                    else -> "$count معاملة"
+                }
+            }
+            AppLanguageManager.LANG_FRENCH -> {
+                if (count <= 1) "$count transaction" else "$count transactions"
+            }
+            else -> {
+                if (count == 1) "$count transaction" else "$count transactions"
+            }
+        }
+    }
+}

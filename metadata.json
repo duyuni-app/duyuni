@@ -1,0 +1,6 @@
+{
+  "name": "Duyuni",
+  "description": "Private personal debt manager to record, organize, track, and manage money borrowed or lent.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

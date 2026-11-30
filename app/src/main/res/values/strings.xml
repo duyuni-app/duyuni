@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Duyuni</string>
+    <string name="notification_channel_name">Debt Due Reminders</string>
+    <string name="notification_channel_desc">Local notifications reminding you of debt due dates</string>
+</resources>

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Duyuni</string>
+    <string name="notification_channel_name">Rappels de dettes</string>
+    <string name="notification_channel_desc">Notifications locales pour les échéances de dettes</string>
+</resources>

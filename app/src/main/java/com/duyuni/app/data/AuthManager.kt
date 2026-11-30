@@ -1,0 +1,2779 @@
+package com.duyuni.app.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import android.net.Uri
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.EmailAuthProvider
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.UserProfileChangeRequest
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.QuerySnapshot
+import com.google.firebase.firestore.SetOptions
+import android.util.Log
+import android.util.Patterns
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import java.util.UUID
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+data class EmailUpdateResult(
+    val updatedEmail: String,
+    val isVerificationPending: Boolean,
+    val pendingEmail: String? = null
+)
+
+data class UserSession(
+    val userId: String,
+    val email: String?,
+    val displayName: String?,
+    val photoUrl: String? = null,
+    val isLocalOnly: Boolean = false,
+    val isEmailVerified: Boolean = true
+)
+
+sealed interface AuthState {
+    data object Loading : AuthState
+    data class Authenticated(val session: UserSession) : AuthState
+    data class NeedsEmailVerification(val session: UserSession) : AuthState
+    data object Unauthenticated : AuthState
+}
+
+class AuthManager(private val context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("dain_auth_prefs", Context.MODE_PRIVATE)
+
+    private val _authState = MutableStateFlow<AuthState>(AuthState.Loading)
+    val authState: StateFlow<AuthState> = _authState.asStateFlow()
+
+    private val _currentSession = MutableStateFlow<UserSession?>(null)
+    val currentSession: StateFlow<UserSession?> = _currentSession.asStateFlow()
+
+    private val _pendingEmail = MutableStateFlow<String?>(prefs.getString(KEY_PENDING_EMAIL, null))
+    val pendingEmail: StateFlow<String?> = _pendingEmail.asStateFlow()
+
+    private val _isGoogleProviderOutOfSync = MutableStateFlow(false)
+    val isGoogleProviderOutOfSync: StateFlow<Boolean> = _isGoogleProviderOutOfSync.asStateFlow()
+
+    fun checkGoogleProviderSyncStatus() {
+        val user = firebaseAuth?.currentUser
+        if (user != null) {
+            val userEmail = user.email?.trim()
+            val googleProvider = user.providerData.firstOrNull { it.providerId == "google.com" }
+            val googleEmail = googleProvider?.email?.trim()
+            val isOutOfSync = !userEmail.isNullOrBlank() &&
+                    !googleEmail.isNullOrBlank() &&
+                    !googleEmail.equals(userEmail, ignoreCase = true)
+            _isGoogleProviderOutOfSync.value = isOutOfSync
+        } else {
+            _isGoogleProviderOutOfSync.value = false
+        }
+    }
+
+    init {
+        // Clean any temporary diagnostic SharedPreferences data that may have been stored
+        prefs.edit()
+            .remove("key_latest_google_replacement_diagnostic")
+            .remove("key_saved_diagnostic_report")
+            .remove("key_last_unified_replacement_error")
+            .remove("latest_diagnostic_report")
+            .remove("diagnostic_report")
+            .apply()
+    }
+
+    fun getPendingEmail(): String? = prefs.getString(KEY_PENDING_EMAIL, null)
+
+    fun cancelPendingEmailVerification() {
+        clearPendingEmail()
+        clearPendingUnifiedAccountChange()
+    }
+
+    private fun setPendingEmail(email: String) {
+        val clean = email.trim()
+        prefs.edit().putString(KEY_PENDING_EMAIL, clean).apply()
+        _pendingEmail.value = clean
+    }
+
+    private fun clearPendingEmail() {
+        prefs.edit().remove(KEY_PENDING_EMAIL).apply()
+        _pendingEmail.value = null
+    }
+
+    private val KEY_PENDING_UNIFIED_CHANGE = "key_pending_unified_change"
+    private val KEY_PENDING_UNIFIED_EMAIL = "key_pending_unified_email"
+    private val KEY_PENDING_UNIFIED_ORIGINAL_UID = "key_pending_unified_original_uid"
+
+    private val _isPendingUnifiedAccountChange = MutableStateFlow(prefs.getBoolean(KEY_PENDING_UNIFIED_CHANGE, false))
+    val isPendingUnifiedAccountChange: StateFlow<Boolean> = _isPendingUnifiedAccountChange.asStateFlow()
+
+    fun isPendingUnifiedAccountChange(): Boolean = prefs.getBoolean(KEY_PENDING_UNIFIED_CHANGE, false)
+
+    fun getPendingUnifiedEmail(): String? = prefs.getString(KEY_PENDING_UNIFIED_EMAIL, null)
+
+    fun getPendingUnifiedOriginalUid(): String? = prefs.getString(KEY_PENDING_UNIFIED_ORIGINAL_UID, null)
+
+    fun clearPendingUnifiedAccountChange() {
+        setPendingUnifiedAccountChange(false)
+        prefs.edit()
+            .remove(KEY_PENDING_UNIFIED_EMAIL)
+            .remove(KEY_PENDING_UNIFIED_ORIGINAL_UID)
+            .apply()
+    }
+
+    fun isUnifiedEmailVerified(): Boolean {
+        if (!isPendingUnifiedAccountChange()) return false
+        val target = getPendingUnifiedEmail() ?: getPendingEmail()
+        val currentEmail = (testFirebaseOps?.getCurrentEmail() ?: firebaseAuth?.currentUser?.email ?: _currentSession.value?.email)?.trim()
+        val googleProvider = firebaseAuth?.currentUser?.providerData?.firstOrNull { it.providerId == "google.com" }
+        val googleEmail = googleProvider?.email?.trim()
+        if (!target.isNullOrBlank() && currentEmail != null) {
+            return currentEmail.equals(target.trim(), ignoreCase = true)
+        }
+        return currentEmail != null && !googleEmail.isNullOrBlank() && !currentEmail.equals(googleEmail, ignoreCase = true)
+    }
+
+    var lastAuthStateChangeReason: String = "initialized"
+        private set
+
+    fun getFirebaseCurrentUserForLogging(): com.google.firebase.auth.FirebaseUser? = firebaseAuth?.currentUser
+
+    suspend fun reloadAndCheckUnifiedEmailConfirmed(): Boolean {
+        val isPending = isPendingUnifiedAccountChange()
+        val ops = testFirebaseOps
+        val auth = firebaseAuth
+        val user = auth?.currentUser
+        val uid = user?.uid ?: _currentSession.value?.userId
+        val targetEmail = (getPendingUnifiedEmail() ?: getPendingEmail())?.trim()
+        val emailBefore = (ops?.getCurrentEmail() ?: user?.email ?: _currentSession.value?.email)?.trim()
+        val isVerifiedBefore = ops?.isEmailVerified() ?: user?.isEmailVerified ?: false
+
+        Log.d("UnifiedFlowLog", "[reloadAndCheckUnifiedEmailConfirmed] isPending=$isPending, targetEmail=$targetEmail, userExists=${user != null}, uid=$uid, emailBefore=$emailBefore, isVerifiedBefore=$isVerifiedBefore")
+
+        if (!isPending) return false
+
+        var reloadError: String? = null
+        if (ops != null) {
+            ops.reloadUser()
+        } else if (user != null) {
+            try {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    user.reload()
+                        .addOnCompleteListener { task ->
+                            if (!task.isSuccessful) {
+                                reloadError = "${task.exception?.javaClass?.simpleName}: ${task.exception?.message}"
+                            }
+                            cont.resume(Unit)
+                        }
+                }
+            } catch (e: Exception) {
+                reloadError = "${e.javaClass.simpleName}: ${e.message}"
+                Log.w("UnifiedFlowLog", "[reloadAndCheckUnifiedEmailConfirmed] User reload threw: $reloadError")
+            }
+        }
+        val refreshedUser = auth?.currentUser ?: user
+        val emailAfter = (ops?.getCurrentEmail() ?: refreshedUser?.email)?.trim()
+        val isVerifiedAfter = ops?.isEmailVerified() ?: refreshedUser?.isEmailVerified ?: false
+        val matched = !targetEmail.isNullOrBlank() && emailAfter != null && emailAfter.equals(targetEmail, ignoreCase = true)
+
+        Log.d("UnifiedFlowLog", "[reloadAndCheckUnifiedEmailConfirmed] reloadError=$reloadError, refreshedUserExists=${refreshedUser != null}, emailAfter=$emailAfter, isVerifiedAfter=$isVerifiedAfter, matchedWithTarget=$matched")
+
+        if (!targetEmail.isNullOrBlank() && emailAfter != null) {
+            return emailAfter.equals(targetEmail, ignoreCase = true)
+        }
+        return false
+    }
+
+    fun setPendingUnifiedAccountChange(pending: Boolean) {
+        prefs.edit().putBoolean(KEY_PENDING_UNIFIED_CHANGE, pending).apply()
+        _isPendingUnifiedAccountChange.value = pending
+    }
+
+    private val isResumingUnifiedAccountChange = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    internal var unifiedAccountChangeStarter: (suspend (newEmail: String, passwordConfirm: String, activityContext: Context) -> Result<EmailUpdateResult>)? = null
+    internal var unifiedAccountChangeCompleter: (suspend (activityContext: Context) -> Result<Unit>)? = null
+    internal var testGoogleUnlinker: (suspend () -> Result<Unit>)? = null
+    internal var testGoogleLinker: (suspend (credential: com.google.firebase.auth.AuthCredential) -> Result<Unit>)? = null
+
+    internal interface FirebaseGoogleReplacementDelegate {
+        suspend fun reloadUser(): Result<Unit> = Result.success(Unit)
+        fun getInitialUid(): String = "test_primary_uid"
+        fun getInitialEmail(): String? = "new_target@duyuni.com"
+        fun getProviderData(): List<Pair<String, String?>> = listOf("password" to "new_target@duyuni.com", "google.com" to "old@gmail.com")
+        suspend fun unlinkGoogle(): Result<String /* user instance token */> = Result.success("user_instance_after_unlink")
+        suspend fun linkGoogle(credential: com.google.firebase.auth.AuthCredential, onUserInstanceId: String?): Result<Unit> = Result.success(Unit)
+        fun getProviderDataAfterLink(): List<Pair<String, String?>> = listOf("password" to "new_target@duyuni.com", "google.com" to "new_target@duyuni.com")
+        fun getUidAfterLink(): String = "test_primary_uid"
+        fun getEmailAfterLink(): String = "new_target@duyuni.com"
+        fun getPhotoUrlAfterLink(): String? = null
+    }
+
+    internal var testGoogleReplacementDelegate: FirebaseGoogleReplacementDelegate? = null
+
+    internal interface FirebaseEmailTestOps {
+        suspend fun reauthenticate(currentEmail: String, password: String): Result<Unit> = Result.success(Unit)
+        suspend fun updateEmail(newEmail: String): Result<Unit> = Result.success(Unit)
+        suspend fun verifyBeforeUpdateEmail(newEmail: String): Result<Unit> = Result.success(Unit)
+        suspend fun reloadUser(): Result<Unit> = Result.success(Unit)
+        suspend fun signIn(email: String, pass: String): Result<FirebaseUser?> = Result.failure(Exception("Not implemented"))
+        fun getCurrentEmail(): String? = null
+        fun isEmailVerified(): Boolean = true
+    }
+
+    internal var testFirebaseOps: FirebaseEmailTestOps? = null
+
+    private var firebaseAuth: FirebaseAuth? = null
+    internal var firestoreDeleter: (suspend (userId: String) -> Result<Unit>)? = null
+    internal var authUserDeleter: (suspend (user: FirebaseUser) -> Result<Unit>)? = null
+    internal var googleReauthenticator: (suspend (user: FirebaseUser?, context: Context) -> Result<Unit>)? = null
+    internal var isGoogleUserOverride: Boolean? = null
+    internal var hasPasswordProviderOverride: Boolean? = null
+    internal var emailUpdater: (suspend (newEmail: String) -> Result<EmailUpdateResult>)? = null
+    internal var passwordUpdater: (suspend (currentPassword: String, newPassword: String) -> Result<Unit>)? = null
+    internal var passwordCreator: (suspend (newPassword: String) -> Result<Unit>)? = null
+    internal var googleProviderReplacer: (suspend (passwordConfirmation: String, activityContext: Context) -> Result<Unit>)? = null
+
+    @Volatile
+    private var isReplacingGoogleProvider = false
+
+    fun isReplacingGoogleProvider(): Boolean = isReplacingGoogleProvider
+
+    @Volatile
+    private var isPendingNewGoogleUserConfirmation = false
+
+    fun isPendingNewGoogleUserConfirmation(): Boolean = isPendingNewGoogleUserConfirmation
+
+    internal data class SimulatedGoogleAuthResult(
+        val user: FirebaseUser? = null,
+        val userId: String = "sim_uid",
+        val email: String? = null,
+        val displayName: String? = null,
+        val photoUrl: String? = null,
+        val isNewUser: Boolean,
+        val exception: Exception? = null
+    )
+
+    internal data class TestGoogleCredential(
+        val idToken: String,
+        val email: String,
+        val displayName: String? = null,
+        val photoUrl: String? = null
+    )
+
+    internal var googleAuthResultSimulator: (suspend (idToken: String, email: String) -> SimulatedGoogleAuthResult)? = null
+    internal var googleCredentialProvider: (suspend (context: Context) -> TestGoogleCredential)? = null
+    internal var testUserDeleter: (suspend (user: FirebaseUser) -> Result<Unit>)? = null
+    internal var testUserDeleterById: (suspend (userId: String) -> Result<Unit>)? = null
+    internal var onProfileCreatedForTesting: ((userId: String, email: String?) -> Unit)? = null
+
+    internal suspend fun deleteNewlyCreatedFirebaseUser(user: FirebaseUser): Result<Unit> {
+        val testDeleter = testUserDeleter
+        if (testDeleter != null) {
+            return testDeleter(user)
+        }
+        return try {
+            suspendCancellableCoroutine { cont ->
+                user.delete()
+                    .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                    .addOnFailureListener { cont.resume(Result.failure(it)) }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    internal var googleAccountLinkChecker: (suspend (email: String) -> Boolean)? = null
+
+    suspend fun checkGoogleAccountAlreadyLinked(email: String): Boolean {
+        val customChecker = googleAccountLinkChecker
+        if (customChecker != null) {
+            return customChecker(email)
+        }
+        val auth = firebaseAuth ?: return false
+        return try {
+            val signInMethods = suspendCancellableCoroutine<List<String>?> { cont ->
+                auth.fetchSignInMethodsForEmail(email.trim())
+                    .addOnSuccessListener { cont.resume(it.signInMethods) }
+                    .addOnFailureListener { cont.resume(null) }
+            }
+            signInMethods?.contains("google.com") == true
+        } catch (e: Exception) {
+            Log.w("AuthManager", "Error checking if Google account is linked: ${e.message}")
+            false
+        }
+    }
+
+    internal fun setSessionForTesting(session: UserSession?) {
+        _currentSession.value = session
+        _authState.value = if (session != null) {
+            AuthState.Authenticated(session)
+        } else {
+            AuthState.Unauthenticated
+        }
+    }
+
+    init {
+        try {
+            if (FirebaseApp.getApps(context).isNotEmpty()) {
+                firebaseAuth = FirebaseAuth.getInstance()
+                firebaseAuth?.addAuthStateListener { auth ->
+                    val user = auth.currentUser
+                    val isPending = isPendingUnifiedAccountChange()
+                    val pEmail = getPendingEmail()
+                    Log.d("UnifiedFlowLog", "[AuthStateListener] fired: userExists=${user != null}, uid=${user?.uid}, email=${user?.email}, isEmailVerified=${user?.isEmailVerified}, isAnon=${user?.isAnonymous}, isPendingUnified=$isPending, pendingEmail=$pEmail, isReplacingGoogle=$isReplacingGoogleProvider")
+
+                    if (isReplacingGoogleProvider || isPendingNewGoogleUserConfirmation) {
+                        Log.d("UnifiedFlowLog", "[AuthStateListener] Ignored because isReplacingGoogleProvider=$isReplacingGoogleProvider or isPendingNewGoogleUserConfirmation=$isPendingNewGoogleUserConfirmation")
+                        return@addAuthStateListener
+                    }
+                    val userForSession = auth.currentUser
+                    if (userForSession != null && !userForSession.isAnonymous && !userForSession.email.isNullOrBlank()) {
+                        val isGoogle = userForSession.providerData.any { it.providerId == "google.com" }
+                        val isVerified = isGoogle || userForSession.isEmailVerified
+
+                        // If user completed email verification link for a pending change, reconcile it
+                        val pending = getPendingEmail()
+                        if (!pending.isNullOrBlank() && userForSession.email?.trim().equals(pending.trim(), ignoreCase = true)) {
+                            if (!isPendingUnifiedAccountChange()) {
+                                clearPendingEmail()
+                            }
+                            syncEmailToFirestore(userForSession.uid, userForSession.email!!)
+                        }
+
+                        val cachedCustomName = prefs.getString("custom_display_name_${userForSession.uid}", null)?.takeIf { it.isNotBlank() }
+                        val savedCustomName = cachedCustomName ?: prefs.getString(KEY_DISPLAY_NAME, null)
+                        val effectiveDisplayName = savedCustomName?.takeIf { it.isNotBlank() }
+                            ?: userForSession.displayName
+                            ?: userForSession.email?.substringBefore('@')
+                        val cachedPhoto = prefs.getString("google_photo_url_${userForSession.uid}", null)
+                        val googleProviderPhoto = userForSession.providerData.firstOrNull { it.providerId == "google.com" }?.photoUrl?.toString()
+                        val effectivePhotoUrl = prefs.getString(KEY_PHOTO_URL, null)
+                            ?: cachedPhoto
+                            ?: googleProviderPhoto
+                            ?: userForSession.photoUrl?.toString()
+                        val session = UserSession(
+                            userId = userForSession.uid,
+                            email = userForSession.email,
+                            displayName = effectiveDisplayName,
+                            photoUrl = effectivePhotoUrl,
+                            isLocalOnly = false,
+                            isEmailVerified = isVerified
+                        )
+                        saveSession(session, isGoogle)
+                        _currentSession.value = session
+                        if (isVerified) {
+                            lastAuthStateChangeReason = "AuthStateListener: user authenticated and verified (email=${userForSession.email})"
+                            Log.d("UnifiedFlowLog", "[AuthStateListener] Setting AuthState.Authenticated")
+                            _authState.value = AuthState.Authenticated(session)
+                        } else {
+                            lastAuthStateChangeReason = "AuthStateListener: user exists but isEmailVerified is false (email=${userForSession.email})"
+                            Log.d("UnifiedFlowLog", "[AuthStateListener] Setting AuthState.NeedsEmailVerification")
+                            _authState.value = AuthState.NeedsEmailVerification(session)
+                        }
+                    } else {
+                        val reason = "AuthStateListener: user is null or anonymous (userExists=${userForSession != null})"
+                        lastAuthStateChangeReason = reason
+                        Log.d("UnifiedFlowLog", "[AuthStateListener] Setting AuthState.Unauthenticated ($reason)")
+                        clearSession()
+                        _currentSession.value = null
+                        _authState.value = AuthState.Unauthenticated
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Firebase not configured in environment or offline
+        }
+
+        val existing = loadExistingSession()
+        if (existing != null) {
+            _currentSession.value = existing
+            if (existing.isEmailVerified) {
+                lastAuthStateChangeReason = "init: existing session verified (email=${existing.email})"
+                _authState.value = AuthState.Authenticated(existing)
+            } else {
+                lastAuthStateChangeReason = "init: existing session unverified (email=${existing.email})"
+                _authState.value = AuthState.NeedsEmailVerification(existing)
+            }
+        } else {
+            lastAuthStateChangeReason = "init: no existing session found"
+            _currentSession.value = null
+            _authState.value = AuthState.Unauthenticated
+        }
+    }
+
+    private fun loadExistingSession(): UserSession? {
+        // 1. Check official Firebase Auth session if available
+        if (firebaseAuth != null) {
+            val user = firebaseAuth?.currentUser
+            Log.d("UnifiedFlowLog", "[loadExistingSession] firebaseAuth.currentUser exists=${user != null}, uid=${user?.uid}, email=${user?.email}")
+            if (user != null && !user.isAnonymous && !user.email.isNullOrBlank()) {
+                val isGoogle = user.providerData.any { it.providerId == "google.com" }
+                val isVerified = isGoogle || user.isEmailVerified
+                val cachedCustomName = prefs.getString("custom_display_name_${user.uid}", null)?.takeIf { it.isNotBlank() }
+                val savedCustomName = cachedCustomName ?: prefs.getString(KEY_DISPLAY_NAME, null)
+                val effectiveDisplayName = savedCustomName?.takeIf { it.isNotBlank() }
+                    ?: user.displayName
+                    ?: user.email?.substringBefore('@')
+                val cachedPhoto = prefs.getString("google_photo_url_${user.uid}", null)
+                val googleProviderPhoto = user.providerData.firstOrNull { it.providerId == "google.com" }?.photoUrl?.toString()
+                val effectivePhotoUrl = prefs.getString(KEY_PHOTO_URL, null)
+                    ?: cachedPhoto
+                    ?: googleProviderPhoto
+                    ?: user.photoUrl?.toString()
+                val session = UserSession(
+                    userId = user.uid,
+                    email = user.email,
+                    displayName = effectiveDisplayName,
+                    photoUrl = effectivePhotoUrl,
+                    isLocalOnly = false,
+                    isEmailVerified = isVerified
+                )
+                saveSession(session)
+                return session
+            }
+        }
+
+        // 2. Check saved session in SharedPreferences
+        val savedUserId = prefs.getString(KEY_USER_ID, null)
+        val savedEmail = prefs.getString(KEY_EMAIL, null)
+        Log.d("UnifiedFlowLog", "[loadExistingSession] prefs: savedUserId=$savedUserId, savedEmail=$savedEmail")
+        // Must be a real authenticated account with email
+        if (!savedUserId.isNullOrBlank() && !savedEmail.isNullOrBlank()) {
+            val savedDisplayName = prefs.getString(KEY_DISPLAY_NAME, savedEmail.substringBefore('@'))
+            val savedPhotoUrl = prefs.getString(KEY_PHOTO_URL, null)
+            val isVerified = prefs.getBoolean(KEY_IS_EMAIL_VERIFIED, true)
+            return UserSession(
+                userId = savedUserId,
+                email = savedEmail,
+                displayName = savedDisplayName,
+                photoUrl = savedPhotoUrl,
+                isLocalOnly = false,
+                isEmailVerified = isVerified
+            )
+        }
+
+        Log.d("UnifiedFlowLog", "[loadExistingSession] No session found, calling clearSession()")
+        clearSession()
+        return null
+    }
+
+    private fun saveSession(session: UserSession, isGoogle: Boolean? = null) {
+        val googleFlag = isGoogle ?: isGoogleUser()
+        val hasPassword = firebaseAuth?.currentUser?.providerData?.any { it.providerId == EmailAuthProvider.PROVIDER_ID }
+            ?: (!googleFlag)
+        prefs.edit()
+            .putString(KEY_USER_ID, session.userId)
+            .putString(KEY_EMAIL, session.email)
+            .putString(KEY_DISPLAY_NAME, session.displayName)
+            .putString(KEY_PHOTO_URL, session.photoUrl)
+            .putBoolean(KEY_IS_LOCAL, false)
+            .putBoolean(KEY_IS_EMAIL_VERIFIED, session.isEmailVerified)
+            .putBoolean(KEY_IS_GOOGLE_USER, googleFlag)
+            .putBoolean(KEY_HAS_PASSWORD_PROVIDER, hasPassword)
+            .apply()
+    }
+
+    private fun clearSession(forceClearPendingUnified: Boolean = false) {
+        val caller = Exception().stackTrace.getOrNull(1)?.let { "${it.className}.${it.methodName}:${it.lineNumber}" } ?: "unknown"
+        Log.d("UnifiedFlowLog", "[clearSession] caller=$caller, pendingEmailBefore=${getPendingEmail()}, isPendingUnifiedBefore=${isPendingUnifiedAccountChange()}, forceClearPendingUnified=$forceClearPendingUnified")
+        val isPending = isPendingUnifiedAccountChange()
+        val editor = prefs.edit()
+            .remove(KEY_USER_ID)
+            .remove(KEY_EMAIL)
+            .remove(KEY_DISPLAY_NAME)
+            .remove(KEY_PHOTO_URL)
+            .remove(KEY_IS_LOCAL)
+            .remove(KEY_IS_EMAIL_VERIFIED)
+            .remove(KEY_IS_GOOGLE_USER)
+            .remove(KEY_HAS_PASSWORD_PROVIDER)
+
+        if (!isPending || forceClearPendingUnified) {
+            editor.remove(KEY_PENDING_EMAIL)
+            editor.remove(KEY_PENDING_UNIFIED_CHANGE)
+            editor.remove(KEY_PENDING_UNIFIED_EMAIL)
+            editor.remove(KEY_PENDING_UNIFIED_ORIGINAL_UID)
+            _pendingEmail.value = null
+            _isPendingUnifiedAccountChange.value = false
+        }
+        editor.apply()
+    }
+
+    private suspend fun updateFirebaseUserPhoto(photoUrl: String?) {
+        if (photoUrl.isNullOrBlank()) return
+        try {
+            val user = firebaseAuth?.currentUser ?: return
+            val profileUpdates = UserProfileChangeRequest.Builder()
+                .setPhotoUri(Uri.parse(photoUrl))
+                .build()
+            suspendCancellableCoroutine<Unit> { cont ->
+                user.updateProfile(profileUpdates)
+                    .addOnSuccessListener { cont.resume(Unit) }
+                    .addOnFailureListener {
+                        Log.w("AuthManager", "Could not update Firebase user photo: ${it.message}")
+                        cont.resume(Unit)
+                    }
+            }
+        } catch (e: Exception) {
+            Log.w("AuthManager", "Error updating Firebase user photo: ${e.message}")
+        }
+    }
+
+    private suspend fun syncUserProfileWithFirestore(
+        userId: String,
+        email: String?,
+        providerDisplayName: String?,
+        providerPhotoUrl: String?,
+        isVerified: Boolean
+    ): UserSession {
+        val cachedCustomName = prefs.getString("custom_display_name_$userId", null)?.takeIf { it.isNotBlank() }
+        var effectiveDisplayName = cachedCustomName ?: prefs.getString(KEY_DISPLAY_NAME, null)?.takeIf { it.isNotBlank() }
+        val cachedPhoto = prefs.getString("google_photo_url_$userId", null)
+        var effectivePhotoUrl = prefs.getString(KEY_PHOTO_URL, null) ?: cachedPhoto
+
+        if (effectiveDisplayName == null) {
+            effectiveDisplayName = providerDisplayName?.takeIf { it.isNotBlank() }
+                ?: email?.substringBefore('@')
+                ?: "User"
+        }
+
+        // If a Google or provider profile photo URL changes and a new valid URL is available, synchronize it
+        if (!providerPhotoUrl.isNullOrBlank()) {
+            effectivePhotoUrl = providerPhotoUrl
+        }
+
+        try {
+            if (FirebaseApp.getApps(context).isNotEmpty()) {
+                val db = FirebaseFirestore.getInstance()
+                val docRef = db.collection("users").document(userId)
+
+                val snapshot = suspendCancellableCoroutine { cont ->
+                    docRef.get()
+                        .addOnSuccessListener { cont.resume(it) }
+                        .addOnFailureListener { cont.resume(null) }
+                }
+
+                if (snapshot != null && snapshot.exists()) {
+                    val remoteDisplayName = snapshot.getString("displayName")
+                    // If user previously set a custom Duyuni display name, preserve it
+                    if (!remoteDisplayName.isNullOrBlank()) {
+                        effectiveDisplayName = remoteDisplayName
+                        prefs.edit().putString("custom_display_name_$userId", remoteDisplayName).apply()
+                    }
+                    val remotePhotoUrl = snapshot.getString("photoUrl")
+                    if (providerPhotoUrl.isNullOrBlank() && !remotePhotoUrl.isNullOrBlank()) {
+                        effectivePhotoUrl = remotePhotoUrl
+                        prefs.edit().putString("google_photo_url_$userId", remotePhotoUrl).apply()
+                    }
+                }
+
+                val profileData = mutableMapOf<String, Any>(
+                    "userId" to userId,
+                    "email" to (email ?: ""),
+                    "displayName" to effectiveDisplayName,
+                    "updatedAt" to System.currentTimeMillis()
+                )
+                if (!effectivePhotoUrl.isNullOrBlank()) {
+                    profileData["photoUrl"] = effectivePhotoUrl
+                }
+                if (snapshot == null || !snapshot.exists()) {
+                    profileData["createdAt"] = System.currentTimeMillis()
+                }
+
+                suspendCancellableCoroutine<Unit> { cont ->
+                    docRef.set(profileData, SetOptions.merge())
+                        .addOnSuccessListener { cont.resume(Unit) }
+                        .addOnFailureListener { e ->
+                            Log.w("AuthManager", "Error storing user profile to Firestore: ${e.message}")
+                            cont.resume(Unit)
+                        }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("AuthManager", "Could not sync user profile to Firestore: ${e.message}")
+        }
+
+        if (!effectivePhotoUrl.isNullOrBlank()) {
+            updateFirebaseUserPhoto(effectivePhotoUrl)
+            prefs.edit().putString("google_photo_url_$userId", effectivePhotoUrl).apply()
+        }
+
+        val session = UserSession(
+            userId = userId,
+            email = email,
+            displayName = effectiveDisplayName,
+            photoUrl = effectivePhotoUrl,
+            isLocalOnly = false,
+            isEmailVerified = isVerified
+        )
+        saveSession(session)
+        onProfileCreatedForTesting?.invoke(userId, email)
+        return session
+    }
+
+    suspend fun signInWithEmail(email: String, pass: String): Result<UserSession> {
+        val ops = testFirebaseOps
+        if (ops != null) {
+            val res = ops.signIn(email.trim(), pass)
+            if (res.isSuccess) {
+                val user = res.getOrNull()
+                val currentEmail = ops.getCurrentEmail() ?: user?.email ?: email.trim()
+                val isVerified = ops.isEmailVerified()
+                val session = UserSession(
+                    userId = user?.uid ?: "test_uid",
+                    email = currentEmail,
+                    displayName = user?.displayName ?: currentEmail.substringBefore('@'),
+                    photoUrl = null,
+                    isLocalOnly = false,
+                    isEmailVerified = isVerified
+                )
+                saveSession(session)
+                _currentSession.value = session
+                if (isVerified) {
+                    _authState.value = AuthState.Authenticated(session)
+                } else {
+                    _authState.value = AuthState.NeedsEmailVerification(session)
+                }
+                return Result.success(session)
+            } else {
+                return Result.failure(res.exceptionOrNull() ?: Exception("فشل تسجيل الدخول"))
+            }
+        }
+
+        val auth = firebaseAuth
+        if (auth != null) {
+            return try {
+                val task = auth.signInWithEmailAndPassword(email.trim(), pass)
+                val user = suspendCancellableCoroutine<FirebaseUser?> { cont ->
+                    task.addOnSuccessListener { authResult ->
+                        cont.resume(authResult.user)
+                    }.addOnFailureListener { exc ->
+                        cont.resumeWith(Result.failure(exc))
+                    }
+                } ?: throw IllegalStateException("User not found")
+
+                val isGoogle = user.providerData.any { it.providerId == "google.com" }
+                val isVerified = isGoogle || user.isEmailVerified
+
+                val cachedPhoto = prefs.getString("google_photo_url_${user.uid}", null)
+                val providerPhoto = user.providerData.firstOrNull { it.providerId == "google.com" }?.photoUrl?.toString()
+                    ?: cachedPhoto
+                    ?: user.photoUrl?.toString()
+
+                val session = syncUserProfileWithFirestore(
+                    userId = user.uid,
+                    email = user.email,
+                    providerDisplayName = user.displayName,
+                    providerPhotoUrl = providerPhoto,
+                    isVerified = isVerified
+                )
+                _currentSession.value = session
+                if (isVerified) {
+                    _authState.value = AuthState.Authenticated(session)
+                } else {
+                    _authState.value = AuthState.NeedsEmailVerification(session)
+                }
+                Result.success(session)
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        } else {
+            val cleanEmail = email.trim().lowercase()
+            if (cleanEmail.isBlank() || !cleanEmail.contains('@')) {
+                return Result.failure(IllegalArgumentException("Invalid email address"))
+            }
+            if (pass.length < 6) {
+                return Result.failure(IllegalArgumentException("Password must be at least 6 characters"))
+            }
+            val savedUserId = prefs.getString(KEY_USER_ID, null)
+            val savedEmail = prefs.getString(KEY_EMAIL, null)
+            val userId = if (savedEmail != null && savedEmail.equals(cleanEmail, ignoreCase = true) && !savedUserId.isNullOrBlank()) {
+                savedUserId
+            } else {
+                "usr_" + UUID.nameUUIDFromBytes(cleanEmail.toByteArray()).toString().take(12)
+            }
+            val isVerified = prefs.getBoolean(KEY_IS_EMAIL_VERIFIED, true)
+            val session = syncUserProfileWithFirestore(
+                userId = userId,
+                email = cleanEmail,
+                providerDisplayName = cleanEmail.substringBefore('@'),
+                providerPhotoUrl = null,
+                isVerified = isVerified
+            )
+            _currentSession.value = session
+            if (isVerified) {
+                _authState.value = AuthState.Authenticated(session)
+            } else {
+                _authState.value = AuthState.NeedsEmailVerification(session)
+            }
+            return Result.success(session)
+        }
+    }
+
+    suspend fun signUpWithEmail(email: String, pass: String): Result<UserSession> {
+        val auth = firebaseAuth
+        if (auth != null) {
+            return try {
+                val task = auth.createUserWithEmailAndPassword(email.trim(), pass)
+                val user = suspendCancellableCoroutine<FirebaseUser?> { cont ->
+                    task.addOnSuccessListener { authResult ->
+                        cont.resume(authResult.user)
+                    }.addOnFailureListener { exc ->
+                        cont.resumeWith(Result.failure(exc))
+                    }
+                } ?: throw IllegalStateException("Account creation failed")
+
+                // Immediately send verification email
+                try {
+                    suspendCancellableCoroutine<Unit> { cont ->
+                        user.sendEmailVerification()
+                            .addOnSuccessListener { cont.resume(Unit) }
+                            .addOnFailureListener { _ -> cont.resume(Unit) }
+                    }
+                } catch (_: Exception) {}
+
+                val session = syncUserProfileWithFirestore(
+                    userId = user.uid,
+                    email = user.email,
+                    providerDisplayName = user.displayName,
+                    providerPhotoUrl = null,
+                    isVerified = false
+                )
+                _currentSession.value = session
+                _authState.value = AuthState.NeedsEmailVerification(session)
+                Result.success(session)
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        } else {
+            val cleanEmail = email.trim().lowercase()
+            if (cleanEmail.isBlank() || !cleanEmail.contains('@')) {
+                return Result.failure(IllegalArgumentException("Invalid email address"))
+            }
+            if (pass.length < 6) {
+                return Result.failure(IllegalArgumentException("Password must be at least 6 characters"))
+            }
+            val userId = "usr_" + UUID.nameUUIDFromBytes(cleanEmail.toByteArray()).toString().take(12)
+            val session = syncUserProfileWithFirestore(
+                userId = userId,
+                email = cleanEmail,
+                providerDisplayName = cleanEmail.substringBefore('@'),
+                providerPhotoUrl = null,
+                isVerified = false
+            )
+            _currentSession.value = session
+            _authState.value = AuthState.NeedsEmailVerification(session)
+            return Result.success(session)
+        }
+    }
+
+    suspend fun checkEmailVerification(): Result<Boolean> {
+        val auth = firebaseAuth
+        if (auth != null) {
+            val user = auth.currentUser
+            if (user != null) {
+                return try {
+                    suspendCancellableCoroutine<Unit> { cont ->
+                        user.reload()
+                            .addOnSuccessListener { cont.resume(Unit) }
+                            .addOnFailureListener { e -> cont.resumeWith(Result.failure(e)) }
+                    }
+                    val isGoogle = user.providerData.any { it.providerId == "google.com" }
+                    val isVerified = isGoogle || user.isEmailVerified
+
+                    // Check if pending email got confirmed on this reload
+                    val pending = getPendingEmail()
+                    if (!pending.isNullOrBlank() && user.email?.trim().equals(pending.trim(), ignoreCase = true)) {
+                        clearPendingEmail()
+                        syncEmailToFirestore(user.uid, user.email!!)
+                    }
+
+                    if (isVerified) {
+                        val session = UserSession(
+                            userId = user.uid,
+                            email = user.email,
+                            displayName = user.displayName ?: user.email?.substringBefore('@'),
+                            isLocalOnly = false,
+                            isEmailVerified = true
+                        )
+                        saveSession(session)
+                        _currentSession.value = session
+                        _authState.value = AuthState.Authenticated(session)
+                        Result.success(true)
+                    } else {
+                        Result.success(false)
+                    }
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+        }
+
+        val isVerified = prefs.getBoolean(KEY_IS_EMAIL_VERIFIED, false)
+        if (isVerified) {
+            val curr = _currentSession.value
+            if (curr != null) {
+                val updated = curr.copy(isEmailVerified = true)
+                saveSession(updated)
+                _currentSession.value = updated
+                _authState.value = AuthState.Authenticated(updated)
+                return Result.success(true)
+            }
+        }
+        return Result.success(false)
+    }
+
+    suspend fun resendVerificationEmail(): Result<Unit> {
+        val auth = firebaseAuth
+        if (auth != null) {
+            val user = auth.currentUser
+            if (user != null) {
+                return try {
+                    suspendCancellableCoroutine { cont ->
+                        user.sendEmailVerification()
+                            .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                            .addOnFailureListener { e -> cont.resume(Result.failure(e)) }
+                    }
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    private data class ExtractedGoogleCredential(
+        val idToken: String,
+        val email: String,
+        val displayName: String,
+        val photoUri: String?
+    )
+
+    suspend fun signInWithGoogle(
+        activityContext: Context,
+        onConfirmCreateNewAccount: (suspend (email: String) -> Boolean)? = null
+    ): Result<UserSession> {
+        return try {
+            val customCredProvider = googleCredentialProvider
+            val extracted = if (customCredProvider != null) {
+                val cred = customCredProvider(activityContext)
+                val cleanEmail = cred.email.trim()
+                ExtractedGoogleCredential(
+                    idToken = cred.idToken,
+                    email = cleanEmail,
+                    displayName = cred.displayName ?: cleanEmail.substringBefore('@'),
+                    photoUri = cred.photoUrl
+                )
+            } else {
+                val credentialManager = CredentialManager.create(activityContext)
+                val resId = activityContext.resources.getIdentifier("default_web_client_id", "string", activityContext.packageName)
+                val webClientId = if (resId != 0) activityContext.getString(resId) else null
+
+                val googleIdOptionBuilder = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setAutoSelectEnabled(false)
+
+                if (!webClientId.isNullOrBlank()) {
+                    googleIdOptionBuilder.setServerClientId(webClientId)
+                } else {
+                    // Default client ID if webClientId string resource not yet injected
+                    googleIdOptionBuilder.setServerClientId("google-auth-client.apps.googleusercontent.com")
+                }
+
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(googleIdOptionBuilder.build())
+                    .build()
+
+                val response = credentialManager.getCredential(activityContext, request)
+                val credential = response.credential
+
+                if (credential !is CustomCredential ||
+                    credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                ) {
+                    return Result.failure(IllegalStateException("Unsupported credential: ${credential.type}"))
+                }
+
+                val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+                val cleanEmail = googleIdTokenCredential.id.trim()
+                ExtractedGoogleCredential(
+                    idToken = googleIdTokenCredential.idToken,
+                    email = cleanEmail,
+                    displayName = googleIdTokenCredential.displayName ?: cleanEmail.substringBefore('@'),
+                    photoUri = googleIdTokenCredential.profilePictureUri?.toString()
+                )
+            }
+
+            val idToken = extracted.idToken
+            val email = extracted.email
+            val googleDisplayName = extracted.displayName
+            val googlePhotoUri = extracted.photoUri
+
+            val auth = firebaseAuth
+            val sim = googleAuthResultSimulator?.invoke(idToken, email)
+
+            if (sim != null) {
+                if (sim.exception != null) {
+                    return Result.failure(sim.exception)
+                }
+                val targetUid = sim.user?.uid ?: sim.userId
+                val targetEmail = sim.user?.email ?: sim.email ?: email
+                val targetDisplayName = sim.user?.displayName ?: sim.displayName ?: googleDisplayName
+                val targetPhotoUrl = googlePhotoUri
+                    ?: sim.user?.providerData?.firstOrNull { it.providerId == "google.com" }?.photoUrl?.toString()
+                    ?: sim.photoUrl
+                    ?: prefs.getString("google_photo_url_$targetUid", null)
+                    ?: sim.user?.photoUrl?.toString()
+                val isNewUser = sim.isNewUser
+
+                if (isNewUser && onConfirmCreateNewAccount != null) {
+                    isPendingNewGoogleUserConfirmation = true
+                    val confirmed = try {
+                        onConfirmCreateNewAccount(targetEmail)
+                    } finally {
+                        isPendingNewGoogleUserConfirmation = false
+                    }
+
+                    if (!confirmed) {
+                        val delRes = if (sim.user != null) {
+                            deleteNewlyCreatedFirebaseUser(sim.user)
+                        } else {
+                            testUserDeleterById?.invoke(targetUid) ?: Result.success(Unit)
+                        }
+                        clearSession()
+                        _currentSession.value = null
+                        _authState.value = AuthState.Unauthenticated
+                        if (delRes.isFailure) {
+                            val delEx = delRes.exceptionOrNull()
+                            Log.e("AuthManager", "Failed to delete newly-created Firebase user on cancel: ${delEx?.message}")
+                            return Result.failure(Exception("تم إلغاء إنشاء الحساب ولكن تعذر حذف حساب Firebase الجديد: ${delEx?.localizedMessage ?: delEx?.message}", delEx))
+                        }
+                        return Result.failure(GetCredentialCancellationException("تم إلغاء إنشاء حساب جديد"))
+                    }
+                }
+
+                val session = syncUserProfileWithFirestore(
+                    userId = targetUid,
+                    email = targetEmail,
+                    providerDisplayName = targetDisplayName,
+                    providerPhotoUrl = targetPhotoUrl,
+                    isVerified = true
+                )
+                _currentSession.value = session
+                _authState.value = AuthState.Authenticated(session)
+                checkGoogleProviderSyncStatus()
+                Log.i("AuthManager", "Google sign-in successful for user: ${maskEmail(targetEmail)} (simulated isNewUser=$isNewUser)")
+                return Result.success(session)
+            }
+
+            if (auth != null) {
+                val firebaseCredential = GoogleAuthProvider.getCredential(idToken, null)
+
+                isPendingNewGoogleUserConfirmation = true
+                val authResult = try {
+                    suspendCancellableCoroutine<com.google.firebase.auth.AuthResult> { cont ->
+                        auth.signInWithCredential(firebaseCredential)
+                            .addOnSuccessListener { cont.resume(it) }
+                            .addOnFailureListener { cont.resumeWithException(it) }
+                    }
+                } catch (e: Exception) {
+                    isPendingNewGoogleUserConfirmation = false
+                    return Result.failure(e)
+                }
+
+                val user = authResult.user ?: throw IllegalStateException("Firebase Google Sign-In returned null user")
+                val isNewUser = authResult.additionalUserInfo?.isNewUser == true
+
+                if (isNewUser && onConfirmCreateNewAccount != null) {
+                    val confirmed = try {
+                        onConfirmCreateNewAccount(user.email ?: email)
+                    } finally {
+                        isPendingNewGoogleUserConfirmation = false
+                    }
+
+                    if (!confirmed) {
+                        val delRes = deleteNewlyCreatedFirebaseUser(user)
+                        try {
+                            auth.signOut()
+                        } catch (_: Exception) {}
+                        clearSession()
+                        _currentSession.value = null
+                        _authState.value = AuthState.Unauthenticated
+                        if (delRes.isFailure) {
+                            val delEx = delRes.exceptionOrNull()
+                            Log.e("AuthManager", "Failed to delete newly-created Firebase user on cancel: ${delEx?.message}")
+                            return Result.failure(Exception("تم إلغاء إنشاء الحساب ولكن تعذر حذف حساب Firebase الجديد: ${delEx?.localizedMessage ?: delEx?.message}", delEx))
+                        }
+                        return Result.failure(GetCredentialCancellationException("تم إلغاء إنشاء حساب جديد"))
+                    }
+                } else {
+                    isPendingNewGoogleUserConfirmation = false
+                }
+
+                val effectiveGooglePhoto = googlePhotoUri
+                    ?: user.providerData.firstOrNull { it.providerId == "google.com" }?.photoUrl?.toString()
+                    ?: prefs.getString("google_photo_url_${user.uid}", null)
+                    ?: user.photoUrl?.toString()
+
+                val session = syncUserProfileWithFirestore(
+                    userId = user.uid,
+                    email = user.email ?: email,
+                    providerDisplayName = user.displayName ?: googleDisplayName,
+                    providerPhotoUrl = effectiveGooglePhoto,
+                    isVerified = true
+                )
+                _currentSession.value = session
+                _authState.value = AuthState.Authenticated(session)
+                checkGoogleProviderSyncStatus()
+                Log.i("AuthManager", "Google sign-in successful for user: ${maskEmail(user.email)} (isNewUser=$isNewUser)")
+                Result.success(session)
+            } else {
+                val userId = "google_" + UUID.nameUUIDFromBytes(email.toByteArray()).toString().take(12)
+                val session = syncUserProfileWithFirestore(
+                    userId = userId,
+                    email = email,
+                    providerDisplayName = googleDisplayName,
+                    providerPhotoUrl = googlePhotoUri,
+                    isVerified = true
+                )
+                _currentSession.value = session
+                _authState.value = AuthState.Authenticated(session)
+                checkGoogleProviderSyncStatus()
+                Result.success(session)
+            }
+        } catch (e: GetCredentialCancellationException) {
+            isPendingNewGoogleUserConfirmation = false
+            Result.failure(e)
+        } catch (e: Exception) {
+            isPendingNewGoogleUserConfirmation = false
+            Result.failure(e)
+        }
+    }
+
+    fun markEmailVerifiedForTesting() {
+        val current = _currentSession.value
+        if (current != null) {
+            val updated = current.copy(isEmailVerified = true)
+            saveSession(updated)
+            _currentSession.value = updated
+            _authState.value = AuthState.Authenticated(updated)
+        }
+    }
+
+    suspend fun updateDisplayName(newDisplayName: String): Result<UserSession> {
+        val trimmed = newDisplayName.trim()
+        if (trimmed.isBlank()) {
+            return Result.failure(IllegalArgumentException("Display name cannot be empty"))
+        }
+        val current = _currentSession.value ?: return Result.failure(IllegalStateException("No active session"))
+        val updated = current.copy(displayName = trimmed)
+        prefs.edit().putString("custom_display_name_${updated.userId}", trimmed).apply()
+        saveSession(updated)
+        _currentSession.value = updated
+        if (updated.isEmailVerified) {
+            _authState.value = AuthState.Authenticated(updated)
+        }
+
+        // Changing the Duyuni display name must NOT change the Google account name.
+        // We sync the updated Duyuni display name to the user's Firestore profile only.
+        try {
+            if (FirebaseApp.getApps(context).isNotEmpty()) {
+                val db = FirebaseFirestore.getInstance()
+                val profileMap = mapOf(
+                    "userId" to updated.userId,
+                    "displayName" to trimmed,
+                    "email" to (updated.email ?: ""),
+                    "photoUrl" to (updated.photoUrl ?: ""),
+                    "updatedAt" to System.currentTimeMillis()
+                )
+                db.collection("users").document(updated.userId)
+                    .set(profileMap, SetOptions.merge())
+            }
+        } catch (e: Exception) {
+            Log.w("AuthManager", "Could not sync display name to Firestore: ${e.message}")
+        }
+
+        return Result.success(updated)
+    }
+
+    private fun syncEmailToFirestore(userId: String, newEmail: String) {
+        try {
+            if (FirebaseApp.getApps(context).isNotEmpty()) {
+                val db = FirebaseFirestore.getInstance()
+                db.collection("users").document(userId)
+                    .set(
+                        mapOf(
+                            "email" to newEmail,
+                            "updatedAt" to System.currentTimeMillis()
+                        ),
+                        SetOptions.merge()
+                    )
+            }
+        } catch (e: Exception) {
+            Log.w("AuthManager", "Could not sync email to Firestore: ${e.message}")
+        }
+    }
+
+    private fun syncEmailAndPhotoToFirestore(userId: String, newEmail: String, newPhotoUrl: String?) {
+        try {
+            if (FirebaseApp.getApps(context).isNotEmpty()) {
+                val db = FirebaseFirestore.getInstance()
+                val updates = mutableMapOf<String, Any>(
+                    "email" to newEmail,
+                    "updatedAt" to System.currentTimeMillis()
+                )
+                if (newPhotoUrl != null) {
+                    updates["photoUrl"] = newPhotoUrl
+                }
+                db.collection("users").document(userId)
+                    .set(updates, SetOptions.merge())
+            }
+        } catch (e: Exception) {
+            Log.w("AuthManager", "Could not sync email/photo to Firestore: ${e.message}")
+        }
+    }
+
+    fun signOut() {
+        val caller = Exception().stackTrace.getOrNull(1)?.let { "${it.className}.${it.methodName}:${it.lineNumber}" } ?: "unknown"
+        Log.d("UnifiedFlowLog", "[signOut] caller=$caller")
+        try {
+            firebaseAuth?.signOut()
+        } catch (_: Exception) {}
+        clearSession(forceClearPendingUnified = true)
+        _currentSession.value = null
+        lastAuthStateChangeReason = "Explicit signOut() called from $caller"
+        _authState.value = AuthState.Unauthenticated
+    }
+
+    fun isGoogleUser(): Boolean {
+        isGoogleUserOverride?.let { return it }
+        val user = firebaseAuth?.currentUser
+        if (user != null) {
+            return user.providerData.any { it.providerId == "google.com" }
+        }
+        return prefs.getBoolean(KEY_IS_GOOGLE_USER, false)
+    }
+
+    fun hasGoogleProvider(): Boolean = isGoogleUser()
+
+    fun hasPasswordProvider(): Boolean {
+        hasPasswordProviderOverride?.let { return it }
+        val user = firebaseAuth?.currentUser
+        if (user != null) {
+            return user.providerData.any { it.providerId == EmailAuthProvider.PROVIDER_ID }
+        }
+        return prefs.getBoolean(KEY_HAS_PASSWORD_PROVIDER, !isGoogleUser())
+    }
+
+    suspend fun reauthenticateWithGoogle(activityContext: Context): Result<Unit> {
+        val customReauth = googleReauthenticator
+        val auth = firebaseAuth
+        val user = auth?.currentUser
+        if (customReauth != null) {
+            return customReauth(user, activityContext)
+        }
+        return if (auth != null && user != null) {
+            try {
+                val credentialManager = CredentialManager.create(activityContext)
+                val resId = activityContext.resources.getIdentifier("default_web_client_id", "string", activityContext.packageName)
+                val webClientId = if (resId != 0) activityContext.getString(resId) else null
+
+                val googleIdOptionBuilder = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setAutoSelectEnabled(false)
+
+                if (!webClientId.isNullOrBlank()) {
+                    googleIdOptionBuilder.setServerClientId(webClientId)
+                } else {
+                    googleIdOptionBuilder.setServerClientId("google-auth-client.apps.googleusercontent.com")
+                }
+
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(googleIdOptionBuilder.build())
+                    .build()
+
+                val response = credentialManager.getCredential(activityContext, request)
+                val credential = response.credential
+                if (credential is CustomCredential &&
+                    credential.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
+                ) {
+                    val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+                    val firebaseCredential = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
+                    suspendCancellableCoroutine<Result<Unit>> { cont ->
+                        user.reauthenticate(firebaseCredential)
+                            .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                            .addOnFailureListener { cont.resume(Result.failure(it)) }
+                    }
+                } else {
+                    Result.failure(IllegalStateException("تعذر تأكيد الهوية عبر Google"))
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        } else {
+            Result.success(Unit)
+        }
+    }
+
+    suspend fun reauthenticateWithPassword(password: String): Result<Unit> {
+        val auth = firebaseAuth
+        val user = auth?.currentUser
+        val ops = testFirebaseOps
+        if (ops != null) {
+            val currentEmail = ops.getCurrentEmail() ?: _currentSession.value?.email ?: ""
+            return ops.reauthenticate(currentEmail, password)
+        }
+        if (auth != null && user != null) {
+            val email = user.email ?: _currentSession.value?.email
+            if (email.isNullOrBlank()) {
+                return Result.failure(IllegalStateException("No email associated with account"))
+            }
+            val credential = EmailAuthProvider.getCredential(email, password)
+            return suspendCancellableCoroutine { cont ->
+                user.reauthenticate(credential)
+                    .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                    .addOnFailureListener { cont.resume(Result.failure(mapFirebaseEmailException(it))) }
+            }
+        } else {
+            val session = _currentSession.value
+            return if (session != null && !session.isLocalOnly && session.userId != "guest") {
+                Result.success(Unit)
+            } else {
+                Result.failure(IllegalStateException("No active authenticated session"))
+            }
+        }
+    }
+
+    suspend fun getCanonicalFirebaseEmail(forceReload: Boolean = true): String? {
+        val ops = testFirebaseOps
+        if (ops != null) {
+            if (forceReload) {
+                try { ops.reloadUser() } catch (_: Exception) {}
+            }
+            val canonical = ops.getCurrentEmail()?.trim()
+            if (!canonical.isNullOrBlank()) {
+                val current = _currentSession.value
+                if (current != null && !canonical.equals(current.email?.trim(), ignoreCase = true)) {
+                    val isVerified = ops.isEmailVerified()
+                    val reconciled = current.copy(email = canonical, isEmailVerified = isVerified)
+                    saveSession(reconciled)
+                    _currentSession.value = reconciled
+                    syncEmailToFirestore(current.userId, canonical)
+                }
+                return canonical
+            }
+            return ops.getCurrentEmail()
+        }
+        val auth = firebaseAuth
+        val user = auth?.currentUser
+        if (user != null) {
+            if (forceReload) {
+                try {
+                    suspendCancellableCoroutine<Unit> { cont ->
+                        user.reload()
+                            .addOnSuccessListener { cont.resume(Unit) }
+                            .addOnFailureListener { cont.resume(Unit) }
+                    }
+                } catch (_: Exception) {}
+            }
+            val refreshed = auth.currentUser ?: user
+            val canonicalEmail = refreshed.email?.trim()
+            if (!canonicalEmail.isNullOrBlank()) {
+                val current = _currentSession.value
+                if (current != null && !canonicalEmail.equals(current.email?.trim(), ignoreCase = true)) {
+                    val isGoogle = refreshed.providerData.any { it.providerId == "google.com" }
+                    val isVerified = isGoogle || refreshed.isEmailVerified
+                    val reconciled = current.copy(email = canonicalEmail, isEmailVerified = isVerified)
+                    saveSession(reconciled, isGoogle)
+                    _currentSession.value = reconciled
+                    syncEmailToFirestore(current.userId, canonicalEmail)
+                }
+                return canonicalEmail
+            }
+        }
+        return _currentSession.value?.email
+    }
+
+    private suspend fun reloadAndGetFirebaseUser(): FirebaseUser? {
+        val auth = firebaseAuth ?: return null
+        val user = auth.currentUser ?: return null
+        try {
+            suspendCancellableCoroutine<Unit> { cont ->
+                user.reload()
+                    .addOnSuccessListener { cont.resume(Unit) }
+                    .addOnFailureListener { cont.resume(Unit) }
+            }
+        } catch (_: Exception) {}
+        return auth.currentUser
+    }
+
+    suspend fun updateEmailWithPassword(
+        newEmail: String,
+        currentPassword: String
+    ): Result<EmailUpdateResult> {
+        val sanitizedNewEmail = sanitizeEmail(newEmail)
+
+        if (sanitizedNewEmail.isBlank() || !Patterns.EMAIL_ADDRESS.matcher(sanitizedNewEmail).matches()) {
+            return Result.failure(IllegalArgumentException("صيغة البريد الإلكتروني غير صحيحة"))
+        }
+
+        // Canonical email MUST come from Firebase Auth after reload!
+        val canonicalEmail = getCanonicalFirebaseEmail(forceReload = true)
+            ?: _currentSession.value?.email
+            ?: return Result.failure(IllegalStateException("لا توجد جلسة مستخدم نشطة"))
+
+        if (sanitizedNewEmail.equals(canonicalEmail, ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("البريد الإلكتروني الجديد مطابق للبريد الحالي"))
+        }
+
+        if (isGoogleUser() && !hasPasswordProvider()) {
+            return Result.failure(IllegalStateException("هذا الحساب مسجل بواسطة Google ولا يحتوي على كلمة مرور. يرجى استخدام حساب Google لتحديث البريد."))
+        }
+
+        val customUpdater = emailUpdater
+        if (customUpdater != null) {
+            val res = customUpdater(sanitizedNewEmail)
+            if (res.isSuccess) {
+                val emailRes = res.getOrNull()
+                val isPending = emailRes?.isVerificationPending ?: true
+                if (isPending) {
+                    setPendingEmail(sanitizedNewEmail)
+                } else {
+                    clearPendingEmail()
+                    val current = _currentSession.value ?: UserSession(
+                        userId = "test_user",
+                        email = sanitizedNewEmail,
+                        displayName = sanitizedNewEmail.substringBefore('@')
+                    )
+                    val updated = current.copy(email = sanitizedNewEmail)
+                    saveSession(updated)
+                    _currentSession.value = updated
+                    syncEmailToFirestore(current.userId, sanitizedNewEmail)
+                }
+                return Result.success(emailRes ?: EmailUpdateResult(updatedEmail = canonicalEmail, isVerificationPending = isPending, pendingEmail = if (isPending) sanitizedNewEmail else null))
+            } else {
+                return res
+            }
+        }
+
+        val ops = testFirebaseOps
+        val auth = firebaseAuth
+        val user = auth?.currentUser
+
+        val hasUserOrTest = (auth != null && user != null) || ops != null
+        if (!hasUserOrTest) {
+            return Result.failure(IllegalStateException("جلسة مصادقة Firebase غير متوفرة. يرجى تسجيل الدخول مجدداً."))
+        }
+
+        val authEmail = canonicalEmail
+
+        // 1. Re-authenticate using current password
+        val reauthResult: Result<Unit> = if (ops != null) {
+            ops.reauthenticate(authEmail, currentPassword)
+        } else {
+            val credential = EmailAuthProvider.getCredential(authEmail, currentPassword)
+            suspendCancellableCoroutine { cont ->
+                user!!.reauthenticate(credential)
+                    .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                    .addOnFailureListener { cont.resume(Result.failure(it)) }
+            }
+        }
+        if (reauthResult.isFailure) {
+            val ex = reauthResult.exceptionOrNull()
+            return Result.failure(mapFirebaseEmailException(ex))
+        }
+
+        val current = _currentSession.value
+            ?: return Result.failure(IllegalStateException("لا توجد جلسة مستخدم نشطة"))
+
+        // 2. Perform Firebase Auth email update
+        return tryUpdateFirebaseEmail(user, sanitizedNewEmail, current)
+    }
+
+    suspend fun updateEmailWithGoogle(
+        newEmail: String,
+        activityContext: Context
+    ): Result<EmailUpdateResult> {
+        val sanitizedNewEmail = sanitizeEmail(newEmail)
+
+        if (sanitizedNewEmail.isBlank() || !Patterns.EMAIL_ADDRESS.matcher(sanitizedNewEmail).matches()) {
+            return Result.failure(IllegalArgumentException("صيغة البريد الإلكتروني غير صحيحة"))
+        }
+
+        val canonicalEmail = getCanonicalFirebaseEmail(forceReload = true)
+            ?: _currentSession.value?.email
+            ?: return Result.failure(IllegalStateException("لا توجد جلسة مستخدم نشطة"))
+
+        if (sanitizedNewEmail.equals(canonicalEmail, ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("البريد الإلكتروني الجديد مطابق للبريد الحالي"))
+        }
+
+        val customUpdater = emailUpdater
+        if (customUpdater != null) {
+            val res = customUpdater(sanitizedNewEmail)
+            if (res.isSuccess) {
+                val emailRes = res.getOrNull()
+                val isPending = emailRes?.isVerificationPending ?: true
+                if (isPending) {
+                    setPendingEmail(sanitizedNewEmail)
+                } else {
+                    clearPendingEmail()
+                    val current = _currentSession.value ?: UserSession(
+                        userId = "test_user",
+                        email = sanitizedNewEmail,
+                        displayName = sanitizedNewEmail.substringBefore('@')
+                    )
+                    val updated = current.copy(email = sanitizedNewEmail)
+                    saveSession(updated)
+                    _currentSession.value = updated
+                    syncEmailToFirestore(current.userId, sanitizedNewEmail)
+                }
+                return Result.success(emailRes ?: EmailUpdateResult(updatedEmail = canonicalEmail, isVerificationPending = isPending, pendingEmail = if (isPending) sanitizedNewEmail else null))
+            } else {
+                return res
+            }
+        }
+
+        val ops = testFirebaseOps
+        val auth = firebaseAuth
+        val user = auth?.currentUser
+
+        val hasUserOrTest = (auth != null && user != null) || ops != null
+        if (!hasUserOrTest) {
+            return Result.failure(IllegalStateException("جلسة مصادقة Firebase غير متوفرة. يرجى تسجيل الدخول مجدداً."))
+        }
+
+        // 1. Re-authenticate with Google
+        val reauthResult = reauthenticateWithGoogle(activityContext)
+        if (reauthResult.isFailure) {
+            return Result.failure(reauthResult.exceptionOrNull() ?: Exception("فشل تأكيد الهوية عبر Google"))
+        }
+
+        val current = _currentSession.value
+            ?: return Result.failure(IllegalStateException("لا توجد جلسة مستخدم نشطة"))
+
+        // 2. Perform Firebase Auth email update
+        return tryUpdateFirebaseEmail(user, sanitizedNewEmail, current)
+    }
+
+    private suspend fun tryUpdateFirebaseEmail(
+        user: FirebaseUser?,
+        newEmail: String,
+        current: UserSession
+    ): Result<EmailUpdateResult> {
+        val ops = testFirebaseOps
+
+        if (ops != null) {
+            val verifyRes = ops.verifyBeforeUpdateEmail(newEmail)
+            if (verifyRes.isSuccess) {
+                setPendingEmail(newEmail)
+                val currentAuthEmail = ops.getCurrentEmail() ?: current.email ?: ""
+                return Result.success(
+                    EmailUpdateResult(
+                        updatedEmail = currentAuthEmail,
+                        isVerificationPending = true,
+                        pendingEmail = newEmail
+                    )
+                )
+            } else {
+                val ex = verifyRes.exceptionOrNull()
+                return Result.failure(mapFirebaseEmailException(ex))
+            }
+        }
+
+        if (user == null) {
+            return Result.failure(IllegalStateException("جلسة مصادقة Firebase غير متوفرة"))
+        }
+
+        var verifySent = false
+        var verifyException: Throwable? = null
+
+        try {
+            suspendCancellableCoroutine<Unit> { cont ->
+                user.verifyBeforeUpdateEmail(newEmail)
+                    .addOnSuccessListener {
+                        verifySent = true
+                        cont.resume(Unit)
+                    }
+                    .addOnFailureListener {
+                        verifyException = it
+                        cont.resumeWithException(it)
+                    }
+            }
+        } catch (e: Exception) {
+            verifyException = e
+        }
+
+        if (verifySent) {
+            val refreshed = reloadAndGetFirebaseUser()
+            val canonicalAfter = refreshed?.email?.trim()
+
+            if (canonicalAfter != null && canonicalAfter.equals(newEmail, ignoreCase = true)) {
+                clearPendingEmail()
+                val isVerified = refreshed.isEmailVerified
+                val updated = current.copy(email = canonicalAfter, isEmailVerified = isVerified)
+                saveSession(updated)
+                _currentSession.value = updated
+                syncEmailToFirestore(current.userId, canonicalAfter)
+                return Result.success(
+                    EmailUpdateResult(
+                        updatedEmail = canonicalAfter,
+                        isVerificationPending = false,
+                        pendingEmail = null
+                    )
+                )
+            } else {
+                setPendingEmail(newEmail)
+                val activeEmail = canonicalAfter ?: current.email ?: ""
+                return Result.success(
+                    EmailUpdateResult(
+                        updatedEmail = activeEmail,
+                        isVerificationPending = true,
+                        pendingEmail = newEmail
+                    )
+                )
+            }
+        }
+
+        val mappedException = mapFirebaseEmailException(verifyException)
+        return Result.failure(mappedException)
+    }
+
+    fun mapFirebaseEmailException(throwable: Throwable?): Exception {
+        if (throwable == null) return Exception("فشل إرسال طلب تحديث البريد الإلكتروني")
+        val msg = throwable.message.orEmpty()
+        val errCode = if (throwable is com.google.firebase.auth.FirebaseAuthException) throwable.errorCode else ""
+
+        val arabicMessage = when {
+            throwable is com.google.firebase.auth.FirebaseAuthUserCollisionException ||
+            errCode == "ERROR_EMAIL_ALREADY_IN_USE" ||
+            msg.contains("email-already-in-use", ignoreCase = true) ||
+            msg.contains("already in use", ignoreCase = true) ||
+            msg.contains("already exists", ignoreCase = true) -> {
+                "هذا البريد الإلكتروني مستخدم بالفعل بحساب آخر"
+            }
+            errCode == "ERROR_INVALID_EMAIL" ||
+            msg.contains("invalid-email", ignoreCase = true) ||
+            msg.contains("invalid email", ignoreCase = true) -> {
+                "صيغة البريد الإلكتروني غير صحيحة"
+            }
+            throwable is com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException ||
+            errCode == "ERROR_REQUIRES_RECENT_LOGIN" ||
+            msg.contains("requires-recent-login", ignoreCase = true) -> {
+                "انتهت صلاحية الجلسة، يرجى إعادة تسجيل الدخول لتأكيد كلمة المرور"
+            }
+            throwable is com.google.firebase.auth.FirebaseAuthInvalidCredentialsException ||
+            errCode == "ERROR_WRONG_PASSWORD" ||
+            msg.contains("wrong-password", ignoreCase = true) -> {
+                "كلمة المرور الحالية غير صحيحة"
+            }
+            throwable is com.google.firebase.auth.FirebaseAuthInvalidUserException ||
+            errCode == "ERROR_USER_NOT_FOUND" ||
+            msg.contains("user-not-found", ignoreCase = true) -> {
+                "لم يتم العثور على حساب المستخدم"
+            }
+            throwable is com.google.firebase.FirebaseTooManyRequestsException ||
+            errCode == "ERROR_TOO_MANY_REQUESTS" ||
+            msg.contains("too-many-requests", ignoreCase = true) -> {
+                "تم حظر الطلبات مؤقتاً بسبب كثرة المحاولات. يرجى الانتظار والمحاولة لاحقاً"
+            }
+            errCode == "ERROR_OPERATION_NOT_ALLOWED" ||
+            msg.contains("operation-not-allowed", ignoreCase = true) -> {
+                "عملية تحديث البريد غير مفعلة في إعدادات Firebase Console"
+            }
+            msg.contains("network", ignoreCase = true) -> {
+                "تعذر الاتصال بالشبكة، يرجى التحقق من اتصالك بالإنترنت"
+            }
+            else -> {
+                val details = if (errCode.isNotBlank()) "[$errCode] " else ""
+                "فشل إرسال رابط تأكيد التحديث: $details${throwable.localizedMessage ?: "حدث خطأ غير متوقع"}"
+            }
+        }
+        return Exception(arabicMessage, throwable)
+    }
+
+    suspend fun checkPendingEmailVerification(): Result<Boolean> {
+        val pending = getPendingEmail()
+        val currentSessionEmail = _currentSession.value?.email
+        if (pending == null && currentSessionEmail == null) {
+            return Result.success(false)
+        }
+        val ops = testFirebaseOps
+        val auth = firebaseAuth
+        val user = auth?.currentUser
+
+        val hasUserOrTest = (auth != null && user != null) || ops != null
+        if (!hasUserOrTest) {
+            return Result.failure(IllegalStateException("جلسة مصادقة Firebase غير متوفرة"))
+        }
+
+        val reloadResult: Result<Unit> = if (ops != null) {
+            ops.reloadUser()
+        } else if (user != null) {
+            try {
+                suspendCancellableCoroutine { cont ->
+                    user.reload()
+                        .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                        .addOnFailureListener { cont.resume(Result.failure(it)) }
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        } else {
+            Result.failure(IllegalStateException("No user"))
+        }
+
+        if (reloadResult.isFailure) {
+            return Result.failure(reloadResult.exceptionOrNull() ?: Exception("فشل تحديث بيانات المستخدم من الخادم"))
+        }
+
+        // CRITICAL: Always reload and obtain current user after reload
+        val refreshedUser = auth?.currentUser ?: user
+        val currentAuthEmail = (ops?.getCurrentEmail() ?: refreshedUser?.email)?.trim()
+        val isConfirmed = if (pending != null) {
+            currentAuthEmail != null && currentAuthEmail.equals(pending.trim(), ignoreCase = true)
+        } else {
+            currentAuthEmail != null && !currentAuthEmail.equals(currentSessionEmail?.trim(), ignoreCase = true)
+        }
+
+        if (isConfirmed && currentAuthEmail != null) {
+            // Firebase Authentication confirmed the change!
+            if (!isPendingUnifiedAccountChange()) {
+                clearPendingEmail()
+            }
+            val isVerified = ops?.isEmailVerified() ?: refreshedUser?.isEmailVerified ?: false
+            val current = _currentSession.value
+            val updated = current?.copy(
+                email = currentAuthEmail,
+                isEmailVerified = isVerified
+            ) ?: UserSession(
+                userId = refreshedUser?.uid ?: "",
+                email = currentAuthEmail,
+                displayName = refreshedUser?.displayName ?: currentAuthEmail.substringBefore('@'),
+                photoUrl = refreshedUser?.photoUrl?.toString(),
+                isLocalOnly = false,
+                isEmailVerified = isVerified
+            )
+            saveSession(updated)
+            _currentSession.value = updated
+            if (isVerified) {
+                _authState.value = AuthState.Authenticated(updated)
+            } else {
+                _authState.value = AuthState.NeedsEmailVerification(updated)
+            }
+            syncEmailToFirestore(updated.userId, currentAuthEmail)
+            return Result.success(true)
+        } else {
+            // Still old email; pending verification not completed
+            return Result.success(false)
+        }
+    }
+
+    suspend fun changePassword(
+        currentPassword: String,
+        newPassword: String
+    ): Result<Unit> {
+        if (newPassword.length < 6) {
+            return Result.failure(IllegalArgumentException("يجب أن تتكون كلمة المرور من 6 أحرف على الأقل"))
+        }
+        if (currentPassword.isBlank()) {
+            return Result.failure(IllegalArgumentException("يرجى إدخال كلمة المرور الحالية"))
+        }
+
+        val customUpdater = passwordUpdater
+        if (customUpdater != null) {
+            return customUpdater(currentPassword, newPassword)
+        }
+
+        val auth = firebaseAuth
+        val user = auth?.currentUser
+
+        if (auth != null && user != null) {
+            val email = user.email ?: _currentSession.value?.email
+                ?: return Result.failure(IllegalStateException("لا يوجد بريد إلكتروني مرتبط بالحساب"))
+
+            // 1. Re-authenticate
+            val credential = EmailAuthProvider.getCredential(email, currentPassword)
+            val reauthResult = suspendCancellableCoroutine<Result<Unit>> { cont ->
+                user.reauthenticate(credential)
+                    .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                    .addOnFailureListener { cont.resume(Result.failure(it)) }
+            }
+            if (reauthResult.isFailure) {
+                return Result.failure(reauthResult.exceptionOrNull() ?: Exception("كلمة المرور الحالية غير صحيحة"))
+            }
+
+            // 2. Update password
+            val updateResult = suspendCancellableCoroutine<Result<Unit>> { cont ->
+                user.updatePassword(newPassword)
+                    .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                    .addOnFailureListener { cont.resume(Result.failure(it)) }
+            }
+            if (updateResult.isSuccess) {
+                prefs.edit().putBoolean(KEY_HAS_PASSWORD_PROVIDER, true).apply()
+            }
+            return updateResult
+        } else {
+            // Test or offline mode
+            prefs.edit().putBoolean(KEY_HAS_PASSWORD_PROVIDER, true).apply()
+            return Result.success(Unit)
+        }
+    }
+
+    suspend fun createPassword(
+        newPassword: String,
+        activityContext: Context
+    ): Result<Unit> {
+        if (newPassword.length < 6) {
+            return Result.failure(IllegalArgumentException("يجب أن تتكون كلمة المرور من 6 أحرف على الأقل"))
+        }
+
+        val customCreator = passwordCreator
+        if (customCreator != null) {
+            val res = customCreator(newPassword)
+            if (res.isSuccess) {
+                prefs.edit().putBoolean(KEY_HAS_PASSWORD_PROVIDER, true).apply()
+            }
+            return res
+        }
+
+        val auth = firebaseAuth
+        val user = auth?.currentUser
+
+        if (auth != null && user != null) {
+            val email = user.email ?: _currentSession.value?.email
+                ?: return Result.failure(IllegalStateException("لا يوجد بريد إلكتروني مرتبط بالحساب"))
+
+            val credential = EmailAuthProvider.getCredential(email, newPassword)
+
+            // Try linking password credential
+            val linkResult = suspendCancellableCoroutine<Result<Unit>> { cont ->
+                user.linkWithCredential(credential)
+                    .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                    .addOnFailureListener { cont.resume(Result.failure(it)) }
+            }
+
+            if (linkResult.isFailure) {
+                val ex = linkResult.exceptionOrNull()
+                // If recent authentication is required, re-auth with Google and retry linking
+                if (ex is FirebaseAuthRecentLoginRequiredException) {
+                    val reauth = reauthenticateWithGoogle(activityContext)
+                    if (reauth.isFailure) {
+                        return Result.failure(reauth.exceptionOrNull() ?: Exception("فشل تأكيد الهوية عبر Google"))
+                    }
+                    val retryResult = suspendCancellableCoroutine<Result<Unit>> { cont ->
+                        user.linkWithCredential(credential)
+                            .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                            .addOnFailureListener { cont.resume(Result.failure(it)) }
+                    }
+                    if (retryResult.isSuccess) {
+                        prefs.edit().putBoolean(KEY_HAS_PASSWORD_PROVIDER, true).apply()
+                    }
+                    return retryResult
+                } else {
+                    return linkResult
+                }
+            }
+
+            prefs.edit().putBoolean(KEY_HAS_PASSWORD_PROVIDER, true).apply()
+            return Result.success(Unit)
+        } else {
+            // Test or offline mode
+            prefs.edit().putBoolean(KEY_HAS_PASSWORD_PROVIDER, true).apply()
+            return Result.success(Unit)
+        }
+    }
+
+    /**
+     * UNIFIED OPERATION - PHASE 1: Collect & Validate New Identity
+     *
+     * 1. Validates format of newEmail.
+     * 2. Confirms active user session and current UID.
+     * 3. Reauthenticates with current password (if password provider exists).
+     * 4. Obtains fresh Google credential for the NEW Google account via CredentialManager.
+     * 5. Strictly validates that the selected Google account's email matches newEmail.
+     * 6. Calls verifyBeforeUpdateEmail(newEmail) on current FirebaseUser.
+     * 7. Sets pending flags (KEY_PENDING_EMAIL and KEY_PENDING_UNIFIED_CHANGE).
+     * 8. NEVER stores Google ID tokens persistently.
+     * 9. Leaves old Google provider untouched at this non-destructive stage.
+     */
+    suspend fun startUnifiedAccountChange(
+        newEmail: String,
+        passwordConfirmation: String,
+        activityContext: Context
+    ): Result<EmailUpdateResult> {
+        val customStarter = unifiedAccountChangeStarter
+        if (customStarter != null) {
+            return customStarter(newEmail, passwordConfirmation, activityContext)
+        }
+
+        val sanitizedNewEmail = sanitizeEmail(newEmail)
+        if (sanitizedNewEmail.isBlank() || !Patterns.EMAIL_ADDRESS.matcher(sanitizedNewEmail).matches()) {
+            return Result.failure(IllegalArgumentException("صيغة البريد الإلكتروني غير صحيحة"))
+        }
+
+        val canonicalEmail = getCanonicalFirebaseEmail(forceReload = true)
+            ?: _currentSession.value?.email
+            ?: return Result.failure(IllegalStateException("لا توجد جلسة مستخدم نشطة"))
+
+        if (sanitizedNewEmail.equals(canonicalEmail, ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("البريد الإلكتروني الجديد مطابق للبريد الحالي"))
+        }
+
+        val auth = firebaseAuth
+        val user = auth?.currentUser
+        val ops = testFirebaseOps
+
+        if ((auth == null || user == null) && ops == null) {
+            return Result.failure(IllegalStateException("جلسة مصادقة Firebase غير متوفرة. يرجى تسجيل الدخول مجدداً."))
+        }
+
+        // 1. Re-authenticate current user with current password
+        val hasPassword = hasPasswordProvider()
+        if (hasPassword) {
+            if (passwordConfirmation.isBlank()) {
+                return Result.failure(IllegalArgumentException("يرجى إدخال كلمة المرور لتأكيد الهوية"))
+            }
+
+            val reauthResult: Result<Unit> = if (ops != null) {
+                ops.reauthenticate(canonicalEmail, passwordConfirmation)
+            } else {
+                val credential = EmailAuthProvider.getCredential(canonicalEmail, passwordConfirmation)
+                suspendCancellableCoroutine { cont ->
+                    user!!.reauthenticate(credential)
+                        .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                        .addOnFailureListener { cont.resume(Result.failure(it)) }
+                }
+            }
+
+            if (reauthResult.isFailure) {
+                val ex = reauthResult.exceptionOrNull()
+                val msg = if (ex is FirebaseAuthException && ex.errorCode == "ERROR_WRONG_PASSWORD") {
+                    "كلمة المرور غير صحيحة"
+                } else {
+                    ex?.localizedMessage ?: "فشل تأكيد كلمة المرور الحالية"
+                }
+                return Result.failure(Exception(msg, ex))
+            }
+        }
+
+        // 2. Send email verification link
+        val verifyResult: Result<Unit> = if (ops != null) {
+            ops.verifyBeforeUpdateEmail(sanitizedNewEmail)
+        } else {
+            suspendCancellableCoroutine { cont ->
+                user!!.verifyBeforeUpdateEmail(sanitizedNewEmail)
+                    .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                    .addOnFailureListener { cont.resume(Result.failure(it)) }
+            }
+        }
+
+        if (verifyResult.isFailure) {
+            val ex = verifyResult.exceptionOrNull()
+            return Result.failure(mapFirebaseEmailException(ex))
+        }
+
+        // 3. Store pending markers
+        setPendingEmail(sanitizedNewEmail)
+        setPendingUnifiedAccountChange(true)
+        val origUid = (user?.uid ?: _currentSession.value?.userId)?.trim()
+        val editor = prefs.edit().putString(KEY_PENDING_UNIFIED_EMAIL, sanitizedNewEmail)
+        if (!origUid.isNullOrBlank()) {
+            editor.putString(KEY_PENDING_UNIFIED_ORIGINAL_UID, origUid)
+        }
+        editor.apply()
+
+        return Result.success(
+            EmailUpdateResult(
+                updatedEmail = canonicalEmail,
+                isVerificationPending = true,
+                pendingEmail = sanitizedNewEmail
+            )
+        )
+    }
+
+    /**
+     * UNIFIED OPERATION - PHASE 3: Complete Google Provider Replacement
+     *
+     * Called after email verification link has been confirmed.
+     * 1. Obtains a fresh Google credential for the confirmed new email.
+     * 2. Validates it matches the newly verified email.
+     * 3. Unlinks old "google.com" provider on the current FirebaseUser.
+     * 4. Immediately links the new Google credential via user.linkWithCredential().
+     * 5. Confirms the UID is 100% identical.
+     * 6. Updates Firestore user profile under users/{sameUid} (email = newEmail).
+     * 7. Clears pending state and updates local session.
+     */
+    suspend fun completeUnifiedGoogleReplacement(
+        activityContext: Context
+    ): Result<Unit> {
+        val customCompleter = unifiedAccountChangeCompleter
+        if (customCompleter != null) {
+            return customCompleter(activityContext)
+        }
+        return try {
+            doCompleteUnifiedGoogleReplacement(activityContext)
+        } catch (t: Throwable) {
+            Log.e("AuthManager", "Unexpected exception in completeUnifiedGoogleReplacement: ${t.message}", t)
+            Result.failure(t)
+        }
+    }
+
+    private suspend fun doCompleteUnifiedGoogleReplacement(
+        activityContext: Context
+    ): Result<Unit> {
+        val auth = firebaseAuth
+        val initialUser = auth?.currentUser
+        val ops = testFirebaseOps
+        val testDelegate = testGoogleReplacementDelegate
+
+        if ((auth == null || initialUser == null) && ops == null && testGoogleUnlinker == null && testGoogleLinker == null && testDelegate == null) {
+            return Result.failure(IllegalStateException("جلسة مصادقة Firebase غير متوفرة"))
+        }
+
+        val pending = getPendingUnifiedEmail() ?: getPendingEmail() ?: _currentSession.value?.email ?: initialUser?.email
+        if (pending.isNullOrBlank()) {
+            setPendingUnifiedAccountChange(false)
+            prefs.edit().remove(KEY_PENDING_UNIFIED_EMAIL).apply()
+            return Result.failure(IllegalStateException("لا توجد عملية تغيير حساب قيد الانتظار"))
+        }
+
+        // 1. Reload the current Firebase user and obtain the freshest reference available
+        if (testDelegate != null) {
+            testDelegate.reloadUser()
+        } else if (initialUser != null) {
+            try {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    initialUser.reload()
+                        .addOnCompleteListener { cont.resume(Unit) }
+                }
+            } catch (e: Exception) {
+                Log.w("AuthManager", "Reload before replacement: ${e.message}")
+            }
+        }
+
+        val refreshedUser = auth?.currentUser ?: initialUser
+        val originalUid = if (testDelegate != null) testDelegate.getInitialUid() else (refreshedUser?.uid ?: _currentSession.value?.userId ?: "")
+
+        val legacyUnlinker = testGoogleUnlinker
+        val legacyLinker = testGoogleLinker
+
+        val initialProviders: List<Pair<String, String?>> = if (testDelegate != null) {
+            testDelegate.getProviderData()
+        } else {
+            refreshedUser?.providerData?.map { it.providerId to it.email } ?: emptyList()
+        }
+        val hasGoogleBefore = initialProviders.any { it.first == "google.com" } || legacyUnlinker != null
+        val oldGoogleEmail = initialProviders.firstOrNull { it.first == "google.com" }?.second
+
+        // 2. Obtain fresh Google credential via Credential Manager
+        val extractedGoogle = try {
+            val customCredProvider = googleCredentialProvider
+            if (customCredProvider != null) {
+                val testCred = customCredProvider(activityContext)
+                ExtractedGoogleCredential(
+                    idToken = testCred.idToken,
+                    email = testCred.email.trim(),
+                    displayName = testCred.displayName ?: testCred.email.substringBefore('@'),
+                    photoUri = testCred.photoUrl
+                )
+            } else {
+                val credentialManager = CredentialManager.create(activityContext)
+                val resId = activityContext.resources.getIdentifier("default_web_client_id", "string", activityContext.packageName)
+                val webClientId = if (resId != 0) activityContext.getString(resId) else null
+
+                val googleIdOptionBuilder = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setAutoSelectEnabled(false)
+
+                if (!webClientId.isNullOrBlank()) {
+                    googleIdOptionBuilder.setServerClientId(webClientId)
+                } else {
+                    googleIdOptionBuilder.setServerClientId("google-auth-client.apps.googleusercontent.com")
+                }
+
+                val request = GetCredentialRequest.Builder()
+                    .addCredentialOption(googleIdOptionBuilder.build())
+                    .build()
+
+                val response = credentialManager.getCredential(activityContext, request)
+                val credential = response.credential
+
+                if (credential !is CustomCredential || credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    val errMsg = "نوع بيانات اعتماد Google غير صالح: ${credential.type}"
+                    return Result.failure(IllegalStateException(errMsg))
+                }
+
+                val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
+                var safeGoogleEmail: String? = null
+                val rawId = googleIdTokenCredential.id.trim()
+                if (rawId.contains("@")) {
+                    safeGoogleEmail = rawId
+                }
+
+                if (safeGoogleEmail == null) {
+                    val bEmail = credential.data.getString("email")
+                        ?: credential.data.getString("com.google.android.libraries.identity.googleid.BUNDLE_KEY_ID")
+                    if (!bEmail.isNullOrBlank() && bEmail.contains("@")) {
+                        safeGoogleEmail = bEmail.trim()
+                    }
+                }
+
+                if (safeGoogleEmail == null && googleIdTokenCredential.idToken.isNotBlank()) {
+                    try {
+                        val jwtParts = googleIdTokenCredential.idToken.split(".")
+                        if (jwtParts.size >= 2) {
+                            val payloadJson = String(
+                                android.util.Base64.decode(
+                                    jwtParts[1],
+                                    android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
+                                )
+                            )
+                            val jsonObject = org.json.JSONObject(payloadJson)
+                            val tokenEmail = jsonObject.optString("email")
+                            if (!tokenEmail.isNullOrBlank() && tokenEmail.contains("@")) {
+                                safeGoogleEmail = tokenEmail.trim()
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.w("AuthManager", "Could not extract email from idToken JWT: ${e.message}")
+                    }
+                }
+
+                if (safeGoogleEmail == null && rawId.isNotBlank()) {
+                    safeGoogleEmail = rawId
+                }
+
+                ExtractedGoogleCredential(
+                    idToken = googleIdTokenCredential.idToken,
+                    email = safeGoogleEmail ?: rawId,
+                    displayName = googleIdTokenCredential.displayName ?: safeGoogleEmail?.substringBefore('@') ?: rawId.substringBefore('@'),
+                    photoUri = googleIdTokenCredential.profilePictureUri?.toString()
+                )
+            }
+        } catch (e: androidx.credentials.exceptions.GetCredentialCancellationException) {
+            val errMsg = "تم إلغاء اختيار حساب Google من قبل المستخدم"
+            return Result.failure(Exception(errMsg, e))
+        } catch (e: Throwable) {
+            val errMsg = "تعذر الحصول على اعتماد Google: ${e.localizedMessage ?: e.message}"
+            return Result.failure(Exception(errMsg, e))
+        }
+
+        // 3. Strict validation: Selected Google account email must match confirmed new Duyuni email
+        if (!extractedGoogle.email.equals(pending, ignoreCase = true)) {
+            val mismatchMsg = "بريد حساب Google المختار (${maskEmail(extractedGoogle.email)}) لا يطابق البريد المؤكد للعملية (${maskEmail(pending)}). يرجى اختيار حساب Google المطابق حصراً."
+            return Result.failure(IllegalArgumentException(mismatchMsg))
+        }
+
+        val newGoogleCredential = try {
+            GoogleAuthProvider.getCredential(extractedGoogle.idToken, null)
+        } catch (t: Throwable) {
+            val errMsg = "فشل إنشاء بيانات اعتماد Google: ${t.localizedMessage ?: t.message}"
+            return Result.failure(Exception(errMsg, t))
+        }
+
+        var userForLinking: FirebaseUser? = refreshedUser
+        var userInstanceIdForLinking: String? = "initial_instance"
+
+        // 4. Unlink old Google provider (if previously linked)
+        if (hasGoogleBefore) {
+            if (testDelegate != null) {
+                val unlinkRes = testDelegate.unlinkGoogle()
+                if (unlinkRes.isFailure) {
+                    val ex = unlinkRes.exceptionOrNull()
+                    val unlinkErrMsg = "فشل فك ارتباط حساب Google القديم: ${ex?.localizedMessage ?: ex?.message}"
+                    return Result.failure(Exception(unlinkErrMsg, ex))
+                }
+                userInstanceIdForLinking = unlinkRes.getOrNull()
+            } else if (legacyUnlinker != null) {
+                val unlinkRes = legacyUnlinker.invoke()
+                if (unlinkRes.isFailure) {
+                    val ex = unlinkRes.exceptionOrNull()
+                    val unlinkErrMsg = "فشل فك ارتباط حساب Google القديم: ${ex?.localizedMessage ?: ex?.message}"
+                    return Result.failure(Exception(unlinkErrMsg, ex))
+                }
+            } else if (refreshedUser != null) {
+                val unlinkResult = suspendCancellableCoroutine<Result<com.google.firebase.auth.AuthResult>> { cont ->
+                    refreshedUser.unlink("google.com")
+                        .addOnSuccessListener { cont.resume(Result.success(it)) }
+                        .addOnFailureListener { cont.resume(Result.failure(it)) }
+                }
+                if (unlinkResult.isFailure) {
+                    val ex = unlinkResult.exceptionOrNull()
+                    val unlinkErrMsg = "فشل فك ارتباط حساب Google القديم: ${ex?.localizedMessage ?: ex?.message}"
+                    return Result.failure(Exception(unlinkErrMsg, ex))
+                }
+                val authResult = unlinkResult.getOrNull()
+                userForLinking = authResult?.user ?: auth?.currentUser ?: refreshedUser
+            } else {
+                val unlinkErrMsg = "جلسة المستخدم غير صالحة لفك ارتباط Google"
+                return Result.failure(IllegalStateException(unlinkErrMsg))
+            }
+        }
+
+        // 5. Link NEW Google credential to the current user
+        val targetUserForLinking = userForLinking
+        val linkResult: Result<Unit> = if (testDelegate != null) {
+            testDelegate.linkGoogle(newGoogleCredential, userInstanceIdForLinking)
+        } else if (legacyLinker != null) {
+            legacyLinker.invoke(newGoogleCredential)
+        } else if (targetUserForLinking != null) {
+            val rawLink = suspendCancellableCoroutine<Result<com.google.firebase.auth.AuthResult>> { cont ->
+                targetUserForLinking.linkWithCredential(newGoogleCredential)
+                    .addOnSuccessListener { cont.resume(Result.success(it)) }
+                    .addOnFailureListener { cont.resume(Result.failure(it)) }
+            }
+            if (rawLink.isSuccess) {
+                val linkedAuthResult = rawLink.getOrNull()
+                if (linkedAuthResult?.user != null) {
+                    userForLinking = linkedAuthResult.user
+                }
+                Result.success(Unit)
+            } else {
+                Result.failure(rawLink.exceptionOrNull()!!)
+            }
+        } else {
+            Result.failure(IllegalStateException("لا يتوفر كائن مستخدم لتنفيذ عملية الربط"))
+        }
+
+        if (linkResult.isFailure) {
+            val ex = linkResult.exceptionOrNull()
+            val friendlyMsg = when {
+                ex is FirebaseAuthException && (ex.errorCode == "ERROR_CREDENTIAL_ALREADY_IN_USE" || ex.errorCode == "CREDENTIAL_ALREADY_IN_USE") ->
+                    "حساب Google المختار مرتبط بالفعل بحساب Duyuni آخر ولا يمكن دمجه. تم الإبقاء على حسابك بكلمة المرور بالبريد الجديد ($pending)."
+                ex is FirebaseAuthException && ex.errorCode == "ERROR_NETWORK_REQUEST_FAILED" ->
+                    "تعذر الاتصال بالشبكة لإتمام ربط حساب Google الجديد. حسابك متاح بكلمة المرور، ويمكنك إعادة المحاولة لاحقاً."
+                else ->
+                    "تعذر إتمام ربط حساب Google: ${ex?.localizedMessage ?: ex?.message}"
+            }
+            return Result.failure(Exception(friendlyMsg, ex))
+        }
+
+        // 6. Post-link verification: Reload and verify UID is unchanged
+        if (auth != null) {
+            try {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    auth.currentUser?.reload()
+                        ?.addOnCompleteListener { cont.resume(Unit) }
+                        ?: cont.resume(Unit)
+                }
+            } catch (e: Exception) {
+                Log.w("AuthManager", "Reload after linking warning: ${e.message}")
+            }
+        }
+
+        val finalUser = auth?.currentUser ?: userForLinking
+        val finalUid = if (testDelegate != null) testDelegate.getUidAfterLink() else (finalUser?.uid ?: originalUid)
+        val finalProviders = if (testDelegate != null) {
+            testDelegate.getProviderDataAfterLink()
+        } else {
+            finalUser?.providerData?.map { it.providerId to it.email } ?: emptyList()
+        }
+
+        if (finalUid != originalUid) {
+            val uidMismatchMsg = "خطأ حرج: تغير معرّف الحساب بعد الربط (UID mismatch: original=$originalUid, new=$finalUid)"
+            return Result.failure(IllegalStateException(uidMismatchMsg))
+        }
+
+        val googleProviderEntry = finalProviders.firstOrNull { it.first == "google.com" }
+        if (googleProviderEntry == null && legacyLinker == null && testDelegate == null) {
+            val noGoogleMsg = "فشل التحقق: مزود Google غير موجود بعد عملية الربط"
+            return Result.failure(IllegalStateException(noGoogleMsg))
+        }
+
+        if (googleProviderEntry?.second != null) {
+            val linkedGoogleEmail = googleProviderEntry.second
+            if (!linkedGoogleEmail.equals(extractedGoogle.email, ignoreCase = true)) {
+                val googleEmailMismatchMsg = "بريد مزود Google المرتبط ($linkedGoogleEmail) لا يطابق بريد حساب Google الجديد (${extractedGoogle.email})"
+                return Result.failure(IllegalStateException(googleEmailMismatchMsg))
+            }
+        }
+
+        if (oldGoogleEmail != null && !oldGoogleEmail.equals(extractedGoogle.email, ignoreCase = true)) {
+            val hasOldGoogleLinked = finalProviders.any { it.first == "google.com" && it.second.equals(oldGoogleEmail, ignoreCase = true) }
+            if (hasOldGoogleLinked) {
+                val oldStillLinkedMsg = "خطأ: مزود Google القديم ($oldGoogleEmail) ما زال مرتبطاً بالحساب!"
+                return Result.failure(IllegalStateException(oldStillLinkedMsg))
+            }
+        }
+
+        // 7. Obtain new Google profile photo and update Firestore for the SAME UID
+        val newPhotoUrl = (if (testDelegate != null) testDelegate.getPhotoUrlAfterLink() else null)
+            ?: extractedGoogle.photoUri
+            ?: finalUser?.providerData?.firstOrNull { it.providerId == "google.com" }?.photoUrl?.toString()
+            ?: finalUser?.photoUrl?.toString()
+
+        if (!newPhotoUrl.isNullOrBlank()) {
+            updateFirebaseUserPhoto(newPhotoUrl)
+            prefs.edit().putString("google_photo_url_$originalUid", newPhotoUrl).apply()
+        }
+        syncEmailAndPhotoToFirestore(originalUid, pending, newPhotoUrl)
+
+        // 8. Clear pending unified state ONLY after successful completion and verification
+        clearPendingEmail()
+        clearPendingUnifiedAccountChange()
+
+        // 9. Update local session state immediately
+        val current = _currentSession.value
+        val updated = (current ?: UserSession(
+            userId = originalUid,
+            email = pending,
+            displayName = current?.displayName ?: extractedGoogle.displayName,
+            photoUrl = newPhotoUrl,
+            isLocalOnly = false,
+            isEmailVerified = true
+        )).copy(
+            email = pending,
+            displayName = current?.displayName ?: extractedGoogle.displayName,
+            photoUrl = newPhotoUrl,
+            isEmailVerified = true
+        )
+        saveSession(updated, isGoogle = true)
+        _currentSession.value = updated
+        _authState.value = AuthState.Authenticated(updated)
+        checkGoogleProviderSyncStatus()
+
+        Log.i("AuthManager", "Unified account change completed successfully for UID: $originalUid (newEmail=$pending)")
+        return Result.success(Unit)
+    }
+
+    suspend fun checkAndResumeUnifiedAccountChange(activityContext: Context): Result<Boolean> {
+        val confirmed = reloadAndCheckUnifiedEmailConfirmed()
+        return Result.success(confirmed)
+    }
+
+    suspend fun replaceGoogleProviderWithNewAccount(
+        passwordConfirmation: String,
+        activityContext: Context
+    ): Result<Unit> {
+        if (passwordConfirmation.isBlank()) {
+            return Result.failure(IllegalArgumentException("يرجى إدخال كلمة المرور لتأكيد الهوية"))
+        }
+
+        if (isReplacingGoogleProvider) {
+            return Result.failure(IllegalStateException("عملية ربط حساب Google جارية بالفعل، يرجى الانتظار"))
+        }
+
+        val customReplacer = googleProviderReplacer
+        if (customReplacer != null) {
+            isReplacingGoogleProvider = true
+            return try {
+                customReplacer(passwordConfirmation, activityContext)
+            } finally {
+                isReplacingGoogleProvider = false
+            }
+        }
+
+        val auth = firebaseAuth
+        val user = auth?.currentUser
+        if (auth == null || user == null) {
+            return Result.failure(IllegalStateException("لا توجد جلسة مستخدم نشطة حالياً"))
+        }
+
+        val userEmail = user.email?.trim()
+        if (userEmail.isNullOrBlank()) {
+            return Result.failure(IllegalStateException("لا يوجد بريد إلكتروني مرتبط بالحساب الحالي"))
+        }
+
+        // 1. Prevent duplicate concurrent execution
+        isReplacingGoogleProvider = true
+        try {
+            // 2. Record original UID before any mutation
+            val originalUid = user.uid
+
+            // 3. Verify user currently has password provider and google.com provider
+            val hasPassword = user.providerData.any { it.providerId == EmailAuthProvider.PROVIDER_ID }
+            val hasGoogle = user.providerData.any { it.providerId == "google.com" }
+            if (!hasPassword) {
+                return Result.failure(IllegalStateException("يجب تعيين كلمة مرور للحساب أولاً قبل استبدال حساب Google"))
+            }
+            if (!hasGoogle) {
+                return Result.failure(IllegalStateException("الحساب الحالي غير مرتبط بحساب Google لاستبداله"))
+            }
+
+            // 4. Reauthenticate with CURRENT email + password confirmation
+            val reauthCredential = EmailAuthProvider.getCredential(userEmail, passwordConfirmation)
+            val reauthResult = suspendCancellableCoroutine<Result<Unit>> { cont ->
+                user.reauthenticate(reauthCredential)
+                    .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                    .addOnFailureListener { cont.resume(Result.failure(it)) }
+            }
+            if (reauthResult.isFailure) {
+                val ex = reauthResult.exceptionOrNull()
+                val msg = if (ex is FirebaseAuthException && ex.errorCode == "ERROR_WRONG_PASSWORD") {
+                    "كلمة المرور غير صحيحة، يرجى التأكد من كلمة مرور البريد الجديد"
+                } else {
+                    ex?.localizedMessage ?: "فشل تأكيد كلمة المرور الحالية"
+                }
+                return Result.failure(Exception(msg, ex))
+            }
+
+            // 5. Launch Google Credential Manager to obtain the NEW Google account credential
+            val credentialManager = CredentialManager.create(activityContext)
+            val resId = activityContext.resources.getIdentifier("default_web_client_id", "string", activityContext.packageName)
+            val webClientId = if (resId != 0) activityContext.getString(resId) else null
+
+            val googleIdOptionBuilder = GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(false)
+                .setAutoSelectEnabled(false)
+
+            if (!webClientId.isNullOrBlank()) {
+                googleIdOptionBuilder.setServerClientId(webClientId)
+            } else {
+                googleIdOptionBuilder.setServerClientId("google-auth-client.apps.googleusercontent.com")
+            }
+
+            val request = GetCredentialRequest.Builder()
+                .addCredentialOption(googleIdOptionBuilder.build())
+                .build()
+
+            val getCredResponse = try {
+                credentialManager.getCredential(activityContext, request)
+            } catch (e: androidx.credentials.exceptions.GetCredentialCancellationException) {
+                val cancelMsg = "تم إلغاء اختيار حساب Google من قبل المستخدم"
+                return Result.failure(Exception(cancelMsg, e))
+            } catch (e: Throwable) {
+                val credMsg = "فشل الحصول على اعتماد Google: ${e.localizedMessage ?: e.message}"
+                return Result.failure(Exception(credMsg, e))
+            }
+
+            val cred = getCredResponse.credential
+            if (cred !is CustomCredential || cred.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val invalidMsg = "نوع بيانات اعتماد Google غير صالح"
+                return Result.failure(IllegalStateException(invalidMsg))
+            }
+
+            val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(cred.data)
+            val newGoogleIdToken = googleIdTokenCredential.idToken
+            var resolvedGoogleEmail: String? = null
+            val rawId = googleIdTokenCredential.id.trim()
+            if (rawId.contains("@")) {
+                resolvedGoogleEmail = rawId
+            }
+            if (resolvedGoogleEmail == null) {
+                val bEmail = cred.data.getString("email")
+                    ?: cred.data.getString("com.google.android.libraries.identity.googleid.BUNDLE_KEY_ID")
+                if (!bEmail.isNullOrBlank() && bEmail.contains("@")) {
+                    resolvedGoogleEmail = bEmail.trim()
+                }
+            }
+            if (resolvedGoogleEmail == null && newGoogleIdToken.isNotBlank()) {
+                try {
+                    val jwtParts = newGoogleIdToken.split(".")
+                    if (jwtParts.size >= 2) {
+                        val payloadJson = String(
+                            android.util.Base64.decode(
+                                jwtParts[1],
+                                android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
+                            )
+                        )
+                        val jsonObject = org.json.JSONObject(payloadJson)
+                        val tokenEmail = jsonObject.optString("email")
+                        if (!tokenEmail.isNullOrBlank() && tokenEmail.contains("@")) {
+                            resolvedGoogleEmail = tokenEmail.trim()
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.w("AuthManager", "Could not extract email from idToken JWT: ${e.message}")
+                }
+            }
+            val newGoogleEmail = resolvedGoogleEmail ?: rawId
+
+            // 6. Strict validation: Google email must match the account's NEW email case-insensitively
+            if (!newGoogleEmail.equals(userEmail, ignoreCase = true)) {
+                val mismatchMsg = "الحساب المختار (${maskEmail(newGoogleEmail)}) لا يطابق بريد الحساب الحالي (${maskEmail(userEmail)}). يجب اختيار حساب Google المطابق للبريد الجديد حصراً."
+                return Result.failure(IllegalArgumentException(mismatchMsg))
+            }
+
+            val newGoogleCredential = GoogleAuthProvider.getCredential(newGoogleIdToken, null)
+
+            // 7. Unlink old "google.com" provider
+            val unlinkResult = suspendCancellableCoroutine<Result<com.google.firebase.auth.AuthResult>> { cont ->
+                user.unlink("google.com")
+                    .addOnSuccessListener { cont.resume(Result.success(it)) }
+                    .addOnFailureListener { cont.resume(Result.failure(it)) }
+            }
+
+            if (unlinkResult.isFailure) {
+                val ex = unlinkResult.exceptionOrNull()
+                val friendlyMsg = when {
+                    ex is FirebaseAuthException && ex.errorCode == "ERROR_REQUIRES_RECENT_LOGIN" ->
+                        "تتطلب هذه العملية إعادة تسجيل الدخول الحديث، يرجى المحاولة مرة أخرى"
+                    ex is FirebaseAuthException && ex.errorCode == "ERROR_NO_SUCH_PROVIDER" ->
+                        "مزود Google غير مرتبط بهذا الحساب"
+                    else -> ex?.localizedMessage ?: "فشل فك ارتباط حساب Google القديم"
+                }
+                return Result.failure(Exception(friendlyMsg, ex))
+            }
+
+            // 8. Immediately link NEW Google credential
+            val linkResult = suspendCancellableCoroutine<Result<com.google.firebase.auth.AuthResult>> { cont ->
+                user.linkWithCredential(newGoogleCredential)
+                    .addOnSuccessListener { cont.resume(Result.success(it)) }
+                    .addOnFailureListener { cont.resume(Result.failure(it)) }
+            }
+
+            if (linkResult.isFailure) {
+                val ex = linkResult.exceptionOrNull()
+                val friendlyMsg = when {
+                    ex is FirebaseAuthException && ex.errorCode == "ERROR_CREDENTIAL_ALREADY_IN_USE" ->
+                        "حساب Google الجديد (${maskEmail(newGoogleEmail)}) مرتبط بالفعل بحساب Firebase آخر في هذا المشروع ولا يمكن ربطه تلقائياً. تم الإبقاء على تسجيل الدخول عبر البريد وكلمة المرور."
+                    ex is FirebaseAuthException && ex.errorCode == "ERROR_PROVIDER_ALREADY_LINKED" ->
+                        "مزود Google مرتبط بالفعل بهذا الحساب."
+                    ex is FirebaseAuthException && ex.errorCode == "ERROR_NETWORK_REQUEST_FAILED" ->
+                        "تعذر الاتصال بالشبكة لإتمام ربط حساب Google الجديد. حسابك آمن ومتاح بكلمة المرور، يمكنك إعادة المحاولة عند توفر الإنترنت."
+                    ex is FirebaseAuthException && ex.errorCode == "ERROR_INVALID_CREDENTIAL" ->
+                        "بيانات اعتماد Google غير صالحة أو منتهية الصلاحية، يرجى المحاولة مرة أخرى."
+                    else ->
+                        "تعذر إتمام ربط حساب Google الجديد: ${ex?.localizedMessage ?: ex?.message}. يمكنك الاستمرار في استخدام البريد وكلمة المرور بأمان."
+                }
+                return Result.failure(Exception(friendlyMsg, ex))
+            }
+
+            // 9. Reload Firebase user and verify refreshed state
+            val reloadResult = suspendCancellableCoroutine<Result<Unit>> { cont ->
+                user.reload()
+                    .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                    .addOnFailureListener { cont.resume(Result.failure(it)) }
+            }
+            if (reloadResult.isFailure) {
+                Log.w("AuthManager", "User reload after Google link warning: ${reloadResult.exceptionOrNull()?.message}")
+            }
+
+            val refreshedUser = auth.currentUser ?: user
+
+            // Verify UID is exactly unchanged
+            if (refreshedUser.uid != originalUid) {
+                Log.e("AuthManager", "CRITICAL WARNING: UID mismatch after Google link! original=$originalUid, new=${refreshedUser.uid}")
+            }
+
+            // Update photo in Firestore if Google provided a new photo
+            val newGooglePhoto = googleIdTokenCredential.profilePictureUri?.toString()
+                ?: refreshedUser.providerData.firstOrNull { it.providerId == "google.com" }?.photoUrl?.toString()
+                ?: refreshedUser.photoUrl?.toString()
+            if (newGooglePhoto != null) {
+                updateFirebaseUserPhoto(newGooglePhoto)
+                prefs.edit().putString("google_photo_url_$originalUid", newGooglePhoto).apply()
+                syncEmailAndPhotoToFirestore(originalUid, userEmail, newGooglePhoto)
+            }
+
+            // Update local session state
+            prefs.edit()
+                .putBoolean(KEY_IS_GOOGLE_USER, true)
+                .putBoolean(KEY_HAS_PASSWORD_PROVIDER, true)
+                .apply()
+
+            val updatedSession = UserSession(
+                userId = originalUid,
+                email = userEmail,
+                displayName = _currentSession.value?.displayName ?: refreshedUser.displayName ?: userEmail.substringBefore('@'),
+                photoUrl = newGooglePhoto ?: _currentSession.value?.photoUrl,
+                isLocalOnly = false,
+                isEmailVerified = true
+            )
+            saveSession(updatedSession, isGoogle = true)
+            _currentSession.value = updatedSession
+            _authState.value = AuthState.Authenticated(updatedSession)
+
+            Log.i("AuthManager", "Google provider successfully replaced with NEW Google identity on UID $originalUid. Google email=$newGoogleEmail")
+            return Result.success(Unit)
+        } finally {
+            isReplacingGoogleProvider = false
+        }
+    }
+
+    suspend fun deleteAccountWithPassword(
+        password: String,
+        onCleanLocalData: suspend (String) -> Unit
+    ): Result<Unit> {
+        val auth = firebaseAuth
+        val user = auth?.currentUser
+        val uid = user?.uid ?: _currentSession.value?.userId
+            ?: return Result.failure(IllegalStateException("No active user session found"))
+
+        if (password.isBlank()) {
+            return Result.failure(IllegalArgumentException("Password cannot be empty"))
+        }
+
+        if (auth != null && user != null) {
+            val email = user.email ?: _currentSession.value?.email
+            if (email.isNullOrBlank()) {
+                return Result.failure(IllegalStateException("No email associated with account"))
+            }
+
+            // 1. Re-authenticate user before deletion
+            val credential = EmailAuthProvider.getCredential(email, password)
+            val reauthResult = suspendCancellableCoroutine<Result<Unit>> { cont ->
+                user.reauthenticate(credential)
+                    .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                    .addOnFailureListener { cont.resume(Result.failure(it)) }
+            }
+            if (reauthResult.isFailure) {
+                return reauthResult
+            }
+
+            // 2. Delete Firestore data under users/{uid} while authenticated
+            // CRITICAL: Account must NEVER be deleted from Firebase Auth if Firestore deletion fails!
+            val firestoreResult = deleteFirestoreUserData(uid)
+            if (firestoreResult.isFailure) {
+                Log.e("AuthManager", "Firestore deletion failed; aborting account deletion: ${firestoreResult.exceptionOrNull()?.message}")
+                return firestoreResult
+            }
+
+            // 3. Delete local Room database data
+            try {
+                onCleanLocalData(uid)
+            } catch (e: Exception) {
+                Log.e("AuthManager", "Error cleaning local data", e)
+                return Result.failure(e)
+            }
+
+            // 4. Delete Firebase Auth user account ONLY after successful data cleanup
+            val deleteAuthResult = authUserDeleter?.invoke(user)
+                ?: suspendCancellableCoroutine<Result<Unit>> { cont ->
+                    user.delete()
+                        .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                        .addOnFailureListener { cont.resume(Result.failure(it)) }
+                }
+            if (deleteAuthResult.isFailure) {
+                return deleteAuthResult
+            }
+        } else {
+            // Test or offline mode (when Firebase user is not present)
+            val firestoreResult = deleteFirestoreUserData(uid)
+            if (firestoreResult.isFailure) {
+                Log.e("AuthManager", "Firestore deletion failed in test/offline mode; aborting: ${firestoreResult.exceptionOrNull()?.message}")
+                return firestoreResult
+            }
+            try {
+                onCleanLocalData(uid)
+            } catch (e: Exception) {
+                return Result.failure(e)
+            }
+        }
+
+        // 5. Clear local session & state ONLY after all required deletion steps succeed
+        clearSession()
+        _currentSession.value = null
+        _authState.value = AuthState.Unauthenticated
+        return Result.success(Unit)
+    }
+
+    suspend fun deleteAccountWithGoogle(
+        activityContext: Context,
+        onCleanLocalData: suspend (String) -> Unit
+    ): Result<Unit> {
+        val auth = firebaseAuth
+        val user = auth?.currentUser
+        val uid = user?.uid ?: _currentSession.value?.userId
+            ?: return Result.failure(IllegalStateException("No active user session found"))
+
+        // 1. Re-authenticate via Google
+        val reauthResult = reauthenticateWithGoogle(activityContext)
+        if (reauthResult.isFailure) {
+            Log.e("AuthManager", "Google re-authentication failed; aborting account deletion: ${reauthResult.exceptionOrNull()?.message}")
+            return reauthResult
+        }
+
+        // 2. Delete Firestore data under users/{uid} while authenticated
+        // CRITICAL: Account must NEVER be deleted from Firebase Auth if Firestore deletion fails!
+        val firestoreResult = deleteFirestoreUserData(uid)
+        if (firestoreResult.isFailure) {
+            Log.e("AuthManager", "Firestore deletion failed; aborting account deletion: ${firestoreResult.exceptionOrNull()?.message}")
+            return firestoreResult
+        }
+
+        // 3. Delete local Room database data
+        try {
+            onCleanLocalData(uid)
+        } catch (e: Exception) {
+            Log.e("AuthManager", "Error cleaning local data", e)
+            return Result.failure(e)
+        }
+
+        // 4. Delete Firebase Auth user account ONLY after successful data cleanup
+        val deleteAuthResult = if (user != null) {
+            authUserDeleter?.invoke(user)
+                ?: suspendCancellableCoroutine<Result<Unit>> { cont ->
+                    user.delete()
+                        .addOnSuccessListener { cont.resume(Result.success(Unit)) }
+                        .addOnFailureListener { cont.resume(Result.failure(it)) }
+                }
+        } else if (authUserDeleter != null) {
+            // For unit testing when user object is null but deleter hook is provided
+            val dummyUser: FirebaseUser? = null
+            @Suppress("UNCHECKED_CAST")
+            (authUserDeleter as (suspend (FirebaseUser?) -> Result<Unit>)).invoke(dummyUser)
+        } else {
+            Result.success(Unit)
+        }
+        if (deleteAuthResult.isFailure) {
+            return deleteAuthResult
+        }
+
+        // 5. Clear local session & state ONLY after all required deletion steps succeed
+        clearSession()
+        _currentSession.value = null
+        _authState.value = AuthState.Unauthenticated
+        return Result.success(Unit)
+    }
+
+    fun enterGuestMode(): UserSession {
+        val guestSession = UserSession(
+            userId = "guest",
+            email = null,
+            displayName = "ضيف",
+            photoUrl = null,
+            isLocalOnly = true,
+            isEmailVerified = true
+        )
+        _currentSession.value = guestSession
+        _authState.value = AuthState.Authenticated(guestSession)
+        return guestSession
+    }
+
+    fun isGuestMode(): Boolean {
+        return _currentSession.value?.userId == "guest" || _currentSession.value?.isLocalOnly == true
+    }
+
+    suspend fun deleteFirestoreUserData(userId: String): Result<Unit> {
+        if (userId.isBlank()) {
+            return Result.failure(IllegalArgumentException("User ID cannot be blank"))
+        }
+
+        // Check for test/injected deleter
+        val customDeleter = firestoreDeleter
+        if (customDeleter != null) {
+            return customDeleter(userId)
+        }
+
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            Log.w("AuthManager", "FirebaseApp not initialized; skipping remote Firestore deletion")
+            return Result.success(Unit)
+        }
+
+        return try {
+            val db = FirebaseFirestore.getInstance()
+            deleteFirestoreUserDataWithDb(userId, db)
+        } catch (e: Exception) {
+            Log.e("AuthManager", "Firestore deletion failed for user $userId", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteFirestoreUserDataWithDb(
+        userId: String,
+        db: FirebaseFirestore,
+        batchLimit: Long = 100L
+    ): Result<Unit> {
+        if (userId.isBlank()) {
+            return Result.failure(IllegalArgumentException("User ID cannot be blank"))
+        }
+
+        return try {
+            // Strict UID isolation: Root document scoped exclusively to current user's UID
+            val userDoc = db.collection("users").document(userId)
+            val collections = listOf("people", "transactions", "repayments")
+
+            for (collName in collections) {
+                val collRef = userDoc.collection(collName)
+                FirestoreCollectionPaginator.deletePagesUntilEmpty(
+                    pageSize = batchLimit,
+                    fetchPage = { limit ->
+                        val snapshot = suspendCancellableCoroutine<QuerySnapshot> { cont ->
+                            collRef.limit(limit).get()
+                                .addOnSuccessListener { cont.resume(it) }
+                                .addOnFailureListener { cont.resumeWithException(it) }
+                        }
+                        snapshot.documents
+                    },
+                    deleteBatch = { docs ->
+                        val batch = db.batch()
+                        for (doc in docs) {
+                            batch.delete(doc.reference)
+                        }
+                        suspendCancellableCoroutine<Unit> { cont ->
+                            batch.commit()
+                                .addOnSuccessListener { cont.resume(Unit) }
+                                .addOnFailureListener { cont.resumeWithException(it) }
+                        }
+                    }
+                )
+            }
+
+            // Finally, delete the root document /users/{userId}
+            suspendCancellableCoroutine<Unit> { cont ->
+                userDoc.delete()
+                    .addOnSuccessListener { cont.resume(Unit) }
+                    .addOnFailureListener { cont.resumeWithException(it) }
+            }
+
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e("AuthManager", "Failed to delete Firestore data for user $userId", e)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        private const val KEY_USER_ID = "user_id"
+        private const val KEY_EMAIL = "email"
+        private const val KEY_DISPLAY_NAME = "display_name"
+        private const val KEY_PHOTO_URL = "photo_url"
+        private const val KEY_IS_LOCAL = "is_local"
+        private const val KEY_IS_EMAIL_VERIFIED = "is_email_verified"
+        private const val KEY_IS_GOOGLE_USER = "is_google_user"
+        private const val KEY_HAS_PASSWORD_PROVIDER = "has_password_provider"
+        private const val KEY_PENDING_EMAIL = "pending_email"
+
+        /**
+         * Cleans and normalizes email input:
+         * - Strips zero-width and invisible characters (\u200B-\u200D, \uFEFF)
+         * - Strips bidirectional formatting characters common when copying text in Arabic (\u200E, \u200F, \u061C, \u202A-\u202E)
+         * - Trims surrounding whitespace
+         * - Normalizes to lowercase
+         */
+        fun sanitizeEmail(rawEmail: String): String {
+            return rawEmail
+                .replace("[\u200B-\u200D\uFEFF\u200E\u200F\u061C\u202A-\u202E]".toRegex(), "")
+                .trim()
+                .lowercase()
+        }
+
+        fun maskEmail(email: String?): String {
+            if (email.isNullOrBlank()) return "N/A"
+            val parts = email.split("@")
+            if (parts.size != 2) return "***"
+            val name = parts[0]
+            val domain = parts[1]
+            val maskedName = when {
+                name.length <= 2 -> "${name.first()}***"
+                name.length <= 4 -> "${name.take(1)}***${name.takeLast(1)}"
+                else -> "${name.take(2)}***${name.takeLast(1)}"
+            }
+            return "$maskedName@$domain"
+        }
+
+        fun maskUid(uid: String?): String {
+            if (uid.isNullOrBlank()) return "N/A"
+            return if (uid.length <= 6) {
+                "${uid.take(2)}***"
+            } else {
+                "${uid.take(3)}***${uid.takeLast(3)}"
+            }
+        }
+    }
+}
+

@@ -1,0 +1,48 @@
+package com.duyuni.app.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Update
+import com.duyuni.app.model.DebtTransaction
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface TransactionDao {
+    @Query("SELECT * FROM debt_transactions WHERE userId = :userId AND isDeleted = 0 ORDER BY transactionDate DESC")
+    fun getTransactionsForUser(userId: String): Flow<List<DebtTransaction>>
+
+    @Query("SELECT * FROM debt_transactions WHERE personId = :personId AND isDeleted = 0 ORDER BY transactionDate DESC")
+    fun getTransactionsForPerson(personId: String): Flow<List<DebtTransaction>>
+
+    @Query("SELECT * FROM debt_transactions WHERE id = :id AND isDeleted = 0 LIMIT 1")
+    fun getTransactionById(id: String): Flow<DebtTransaction?>
+
+    @Query("SELECT * FROM debt_transactions WHERE userId = :userId AND isDeleted = 0")
+    suspend fun getTransactionsListDirect(userId: String): List<DebtTransaction>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTransaction(transaction: DebtTransaction)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTransactions(transactions: List<DebtTransaction>)
+
+    @Update
+    suspend fun updateTransaction(transaction: DebtTransaction)
+
+    @Query("UPDATE debt_transactions SET isDeleted = 1, updatedAt = :timestamp WHERE id = :id")
+    suspend fun markTransactionDeleted(id: String, timestamp: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM debt_transactions WHERE id = :id")
+    suspend fun hardDeleteTransaction(id: String): Int
+
+    @Query("DELETE FROM debt_transactions WHERE personId = :personId")
+    suspend fun deleteTransactionsForPerson(personId: String): Int
+
+    @Query("DELETE FROM debt_transactions WHERE personId IN (:personIds)")
+    suspend fun deleteTransactionsForPeople(personIds: List<String>): Int
+
+    @Query("DELETE FROM debt_transactions WHERE userId = :userId")
+    suspend fun deleteAllTransactionsForUser(userId: String)
+}

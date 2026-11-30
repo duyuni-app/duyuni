@@ -1,0 +1,23 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Duyuni Cloud Database Security Rules
+    // Strict UID-based isolation: Each authenticated user can only access their own private data.
+
+    match /users/{userId} {
+      allow get, list, create, update, delete: if request.auth != null && request.auth.uid == userId;
+
+      match /people/{personId} {
+        allow get, list, create, update, delete: if request.auth != null && request.auth.uid == userId;
+      }
+
+      match /transactions/{transactionId} {
+        allow get, list, create, update, delete: if request.auth != null && request.auth.uid == userId;
+      }
+
+      match /repayments/{repaymentId} {
+        allow get, list, create, update, delete: if request.auth != null && request.auth.uid == userId;
+      }
+    }
+  }
+}

@@ -1,0 +1,490 @@
+package com.duyuni.app.data
+
+import android.content.Context
+import android.util.Log
+import com.duyuni.app.model.CurrencyBalance
+import com.duyuni.app.model.DebtStatus
+import com.duyuni.app.model.DebtTransaction
+import com.duyuni.app.model.DueState
+import com.duyuni.app.model.OverallDashboardSummary
+import com.duyuni.app.model.Person
+import com.duyuni.app.model.PersonWithBalance
+import com.duyuni.app.model.Repayment
+import com.duyuni.app.model.TransactionType
+import com.duyuni.app.model.TransactionWithRepayments
+import com.duyuni.app.notifications.ReminderScheduler
+import com.duyuni.app.util.Formatters
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+
+class DebtRepository(
+    private val context: Context,
+    private val appDb: AppDatabase,
+    private val syncManager: FirestoreSyncManager
+) {
+    private val personDao = appDb.personDao()
+    private val txDao = appDb.transactionDao()
+    private val repaymentDao = appDb.repaymentDao()
+    private val scope = CoroutineScope(Dispatchers.IO)
+
+    fun getPeopleWithBalances(userId: String): Flow<List<PersonWithBalance>> {
+        return combine(
+            personDao.getPeopleForUser(userId),
+            txDao.getTransactionsForUser(userId),
+            repaymentDao.getRepaymentsForUser(userId)
+        ) { people, transactions, repayments ->
+            val repaymentsByTx = repayments.groupBy { it.transactionId }
+
+            people.map { person ->
+                val personTxs = transactions.filter { it.personId == person.id }
+
+                val txWithRepaymentsList = personTxs.map { tx ->
+                    val txRepayments = repaymentsByTx[tx.id] ?: emptyList()
+                    val totalRepaid = txRepayments.sumOf { it.amount }
+                    val remaining = maxOf(0.0, tx.amount - totalRepaid)
+                    val isPaid = remaining <= 0.0001
+                    val computedStatus = when {
+                        isPaid -> DebtStatus.PAID
+                        totalRepaid > 0 -> DebtStatus.PARTIALLY_PAID
+                        else -> DebtStatus.ACTIVE
+                    }
+                    val (dueState, daysDiff) = Formatters.calculateDueState(tx.dueDate, isPaid)
+
+                    TransactionWithRepayments(
+                        transaction = tx,
+                        personName = person.fullName,
+                        repayments = txRepayments,
+                        totalRepaid = totalRepaid,
+                        remainingAmount = remaining,
+                        computedStatus = computedStatus,
+                        dueState = dueState,
+                        daysDiff = daysDiff
+                    )
+                }
+
+                var totalLentOrig = 0.0
+                var totalBorrowedOrig = 0.0
+                var activeCount = 0
+                var overdueCount = 0
+
+                val currencyOwedMap = mutableMapOf<String, Double>()
+                val currencyUserOwesMap = mutableMapOf<String, Double>()
+
+                for (tw in txWithRepaymentsList) {
+                    val curr = tw.transaction.currencyCode
+                    if (tw.transaction.type == TransactionType.LENT) {
+                        currencyOwedMap[curr] = (currencyOwedMap[curr] ?: 0.0) + tw.remainingAmount
+                        if (curr == "DZD") {
+                            totalLentOrig += tw.transaction.amount
+                        }
+                    } else {
+                        currencyUserOwesMap[curr] = (currencyUserOwesMap[curr] ?: 0.0) + tw.remainingAmount
+                        if (curr == "DZD") {
+                            totalBorrowedOrig += tw.transaction.amount
+                        }
+                    }
+                    if (tw.computedStatus != DebtStatus.PAID) {
+                        activeCount++
+                        if (tw.dueState == DueState.OVERDUE) {
+                            overdueCount++
+                        }
+                    }
+                }
+
+                val allCurrencies = txWithRepaymentsList.map { it.transaction.currencyCode }.distinct()
+                val balancesByCurrency = allCurrencies.map { curr ->
+                    val owed = currencyOwedMap[curr] ?: 0.0
+                    val owes = currencyUserOwesMap[curr] ?: 0.0
+                    CurrencyBalance(
+                        currencyCode = curr,
+                        totalOwedToUser = owed,
+                        totalUserOwes = owes,
+                        netBalance = owed - owes
+                    )
+                }
+
+                val dzdBalance = balancesByCurrency.find { it.currencyCode == "DZD" }
+                val totalOwedToUser = dzdBalance?.totalOwedToUser ?: 0.0
+                val totalUserOwes = dzdBalance?.totalUserOwes ?: 0.0
+
+                PersonWithBalance(
+                    person = person,
+                    totalLentOriginal = totalLentOrig,
+                    totalBorrowedOriginal = totalBorrowedOrig,
+                    totalOwedToUser = totalOwedToUser,
+                    totalUserOwes = totalUserOwes,
+                    netBalance = totalOwedToUser - totalUserOwes,
+                    activeDebtCount = activeCount,
+                    overdueDebtCount = overdueCount,
+                    transactions = txWithRepaymentsList,
+                    balancesByCurrency = balancesByCurrency
+                )
+            }
+        }
+    }
+
+    fun getOverallDashboardSummary(userId: String): Flow<OverallDashboardSummary> {
+        return getPeopleWithBalances(userId).map { peopleWithBalances ->
+            var activeDebtsCount = 0
+            var overdueDebtsCount = 0
+            val allTxWithRepayments = mutableListOf<TransactionWithRepayments>()
+
+            for (p in peopleWithBalances) {
+                activeDebtsCount += p.activeDebtCount
+                overdueDebtsCount += p.overdueDebtCount
+                allTxWithRepayments.addAll(p.transactions)
+            }
+
+            val allCurrencyBalances = peopleWithBalances.flatMap { it.balancesByCurrency }
+            val distinctCurrencies = allCurrencyBalances.map { it.currencyCode }.distinct()
+            val summaryBalancesByCurrency = distinctCurrencies.map { curr ->
+                val currencyEntries = allCurrencyBalances.filter { it.currencyCode == curr }
+                val owed = currencyEntries.sumOf { it.totalOwedToUser }
+                val owes = currencyEntries.sumOf { it.totalUserOwes }
+                CurrencyBalance(
+                    currencyCode = curr,
+                    totalOwedToUser = owed,
+                    totalUserOwes = owes,
+                    netBalance = owed - owes
+                )
+            }
+
+            val dzdSummary = summaryBalancesByCurrency.find { it.currencyCode == "DZD" }
+            val totalOwedToUser = dzdSummary?.totalOwedToUser ?: 0.0
+            val totalUserOwes = dzdSummary?.totalUserOwes ?: 0.0
+
+            val overdueList = allTxWithRepayments
+                .filter { it.computedStatus != DebtStatus.PAID && it.dueState == DueState.OVERDUE }
+                .sortedBy { it.transaction.dueDate }
+
+            val upcomingList = allTxWithRepayments
+                .filter {
+                    it.computedStatus != DebtStatus.PAID &&
+                            (it.dueState == DueState.UPCOMING || it.dueState == DueState.DUE_TODAY)
+                }
+                .sortedBy { it.transaction.dueDate }
+
+            val recentList = allTxWithRepayments
+                .sortedByDescending { it.transaction.createdAt }
+                .take(10)
+
+            OverallDashboardSummary(
+                totalOwedToUser = totalOwedToUser,
+                totalUserOwes = totalUserOwes,
+                netBalance = totalOwedToUser - totalUserOwes,
+                activeDebtsCount = activeDebtsCount,
+                overdueDebtsCount = overdueDebtsCount,
+                overdueTransactions = overdueList,
+                upcomingTransactions = upcomingList,
+                recentTransactions = recentList,
+                balancesByCurrency = summaryBalancesByCurrency
+            )
+        }
+    }
+
+    suspend fun addPerson(
+        userId: String,
+        firstName: String,
+        lastName: String,
+        phoneNumber: String,
+        notes: String
+    ): Result<Person> {
+        val trimmedFirst = firstName.trim()
+        val trimmedLast = lastName.trim()
+        if (trimmedFirst.isBlank()) {
+            return Result.failure(IllegalArgumentException("First name cannot be empty."))
+        }
+
+        val normalizedPhone = Formatters.normalizePhoneNumber(phoneNumber)
+
+        // Check duplicates by normalized phone number if phone is provided
+        if (normalizedPhone.isNotBlank()) {
+            val existing = personDao.getPeopleListDirect(userId)
+            val duplicate = existing.any {
+                Formatters.normalizePhoneNumber(it.phoneNumber) == normalizedPhone
+            }
+            if (duplicate) {
+                return Result.failure(
+                    IllegalArgumentException("A person with this phone number already exists in your contacts.")
+                )
+            }
+        }
+
+        val person = Person(
+            userId = userId,
+            firstName = trimmedFirst,
+            lastName = trimmedLast,
+            phoneNumber = normalizedPhone,
+            notes = notes.trim()
+        )
+        personDao.insertPerson(person)
+
+        triggerSync(userId)
+        return Result.success(person)
+    }
+
+    suspend fun updatePerson(person: Person, userId: String): Result<Unit> {
+        if (person.firstName.isBlank()) {
+            return Result.failure(IllegalArgumentException("First name cannot be empty."))
+        }
+        val normalizedPhone = Formatters.normalizePhoneNumber(person.phoneNumber)
+        val updated = person.copy(
+            firstName = person.firstName.trim(),
+            lastName = person.lastName.trim(),
+            phoneNumber = normalizedPhone,
+            notes = person.notes.trim(),
+            updatedAt = System.currentTimeMillis()
+        )
+        personDao.updatePerson(updated)
+        triggerSync(userId)
+        return Result.success(Unit)
+    }
+
+    suspend fun deletePerson(personId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            // Delete associated transactions and repayments locally and remotely
+            val personTxs = txDao.getTransactionsListDirect(userId).filter { it.personId == personId }
+            for (tx in personTxs) {
+                repaymentDao.deleteRepaymentsForTransaction(tx.id)
+                syncManager.deleteTransactionRemote(userId, tx.id)
+            }
+            repaymentDao.deleteRepaymentsForPerson(personId)
+            txDao.deleteTransactionsForPerson(personId)
+
+            personDao.markPersonDeleted(personId)
+            val rowsDeleted = personDao.hardDeletePerson(personId)
+            syncManager.deletePersonRemote(userId, personId)
+            triggerSync(userId)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e("DebtRepository", "Error deleting customer $personId: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePeople(personIds: List<String>, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            if (personIds.isEmpty()) return@withContext Result.success(Unit)
+            val allTxs = txDao.getTransactionsListDirect(userId)
+            val targetTxs = allTxs.filter { it.personId in personIds }
+            for (tx in targetTxs) {
+                repaymentDao.deleteRepaymentsForTransaction(tx.id)
+                syncManager.deleteTransactionRemote(userId, tx.id)
+            }
+            repaymentDao.deleteRepaymentsForPeople(personIds)
+            txDao.deleteTransactionsForPeople(personIds)
+
+            for (id in personIds) {
+                personDao.markPersonDeleted(id)
+            }
+            personDao.hardDeletePeople(personIds)
+            for (id in personIds) {
+                syncManager.deletePersonRemote(userId, id)
+            }
+            triggerSync(userId)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e("DebtRepository", "Error deleting customers: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun archivePerson(personId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            personDao.archivePerson(personId)
+            triggerSync(userId)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e("DebtRepository", "Error archiving customer $personId: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun restorePerson(personId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            personDao.restorePerson(personId)
+            triggerSync(userId)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e("DebtRepository", "Error restoring customer $personId: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun archivePeople(personIds: List<String>, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            if (personIds.isEmpty()) return@withContext Result.success(Unit)
+            personDao.archivePeople(personIds)
+            triggerSync(userId)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e("DebtRepository", "Error archiving customers: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun restorePeople(personIds: List<String>, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            if (personIds.isEmpty()) return@withContext Result.success(Unit)
+            personDao.restorePeople(personIds)
+            triggerSync(userId)
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e("DebtRepository", "Error restoring customers: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addTransaction(
+        userId: String,
+        personId: String,
+        personName: String,
+        type: TransactionType,
+        amount: Double,
+        transactionDate: Long,
+        dueDate: Long?,
+        reminderDaysBefore: Int?,
+        note: String,
+        currencyCode: String = "DZD"
+    ): Result<DebtTransaction> {
+        if (amount <= 0) {
+            return Result.failure(IllegalArgumentException("Amount must be greater than zero."))
+        }
+        if (personId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please select a person."))
+        }
+
+        val tx = DebtTransaction(
+            userId = userId,
+            personId = personId,
+            type = type,
+            amount = amount,
+            transactionDate = transactionDate,
+            dueDate = dueDate,
+            reminderDaysBefore = reminderDaysBefore,
+            note = note.trim(),
+            status = DebtStatus.ACTIVE,
+            currencyCode = currencyCode
+        )
+        txDao.insertTransaction(tx)
+
+        if (dueDate != null && reminderDaysBefore != null) {
+            ReminderScheduler.scheduleReminder(context, tx, personName)
+        }
+
+        triggerSync(userId)
+        return Result.success(tx)
+    }
+
+    suspend fun updateTransaction(
+        transaction: DebtTransaction,
+        personName: String,
+        userId: String
+    ): Result<Unit> {
+        if (transaction.amount <= 0) {
+            return Result.failure(IllegalArgumentException("Amount must be greater than zero."))
+        }
+        val updated = transaction.copy(updatedAt = System.currentTimeMillis())
+        txDao.updateTransaction(updated)
+
+        if (updated.dueDate != null && updated.reminderDaysBefore != null) {
+            ReminderScheduler.scheduleReminder(context, updated, personName)
+        } else {
+            ReminderScheduler.cancelReminder(context, updated.id)
+        }
+
+        triggerSync(userId)
+        return Result.success(Unit)
+    }
+
+    suspend fun deleteTransaction(transactionId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            ReminderScheduler.cancelReminder(context, transactionId)
+            val deletedRows = txDao.hardDeleteTransaction(transactionId)
+            if (deletedRows <= 0) {
+                return@withContext Result.failure(IllegalStateException("Transaction not found or could not be deleted from database"))
+            }
+            if (userId != "guest") {
+                syncManager.deleteTransactionRemote(userId, transactionId)
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e("DebtRepository", "Error deleting transaction $transactionId: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordRepayment(
+        userId: String,
+        transactionId: String,
+        personId: String,
+        amount: Double,
+        repaymentDate: Long,
+        note: String
+    ): Result<Repayment> {
+        if (amount <= 0) {
+            return Result.failure(IllegalArgumentException("Repayment amount must be greater than zero."))
+        }
+
+        val txList = txDao.getTransactionsListDirect(userId)
+        val tx = txList.find { it.id == transactionId }
+            ?: return Result.failure(IllegalArgumentException("Transaction not found."))
+
+        val existingRepayments = repaymentDao.getRepaymentsListDirect(userId).filter { it.transactionId == transactionId }
+        val alreadyRepaid = existingRepayments.sumOf { it.amount }
+        val remaining = tx.amount - alreadyRepaid
+
+        if (amount > (remaining + 0.001)) {
+            return Result.failure(
+                IllegalArgumentException("Repayment amount cannot exceed remaining balance of ${Formatters.formatCurrency(remaining, tx.currencyCode)}.")
+            )
+        }
+
+        val repayment = Repayment(
+            userId = userId,
+            transactionId = transactionId,
+            personId = personId,
+            amount = amount,
+            repaymentDate = repaymentDate,
+            note = note.trim()
+        )
+        repaymentDao.insertRepayment(repayment)
+
+        val newTotalRepaid = alreadyRepaid + amount
+        val isPaid = (tx.amount - newTotalRepaid) <= 0.0001
+        val newStatus = if (isPaid) DebtStatus.PAID else DebtStatus.PARTIALLY_PAID
+
+        val updatedTx = tx.copy(
+            status = newStatus,
+            updatedAt = System.currentTimeMillis()
+        )
+        txDao.updateTransaction(updatedTx)
+
+        if (isPaid) {
+            ReminderScheduler.cancelReminder(context, tx.id)
+        }
+
+        triggerSync(userId)
+        return Result.success(repayment)
+    }
+
+    suspend fun deleteAllUserData(userId: String) {
+        repaymentDao.deleteAllRepaymentsForUser(userId)
+        txDao.deleteAllTransactionsForUser(userId)
+        personDao.deleteAllPeopleForUser(userId)
+    }
+
+    fun triggerSync(userId: String) {
+        scope.launch {
+            try {
+                // If user is logged into Firebase, syncUserData will push/pull
+                syncManager.syncUserData(userId, isLocalOnly = false)
+            } catch (_: Exception) {}
+        }
+    }
+}
