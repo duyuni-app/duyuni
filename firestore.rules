@@ -19,5 +19,10 @@ service cloud.firestore {
         allow get, list, create, update, delete: if request.auth != null && request.auth.uid == userId;
       }
     }
+
+    match /app_config/update {
+      allow get: if true;
+      allow list, write: if false;
+    }
   }
 }

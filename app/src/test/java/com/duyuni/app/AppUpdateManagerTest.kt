@@ -5,14 +5,13 @@ import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import com.duyuni.app.data.AppUpdateManager
 import com.duyuni.app.data.ReleaseAsset
+import com.duyuni.app.data.RemoteUpdatePayload
 import com.duyuni.app.data.UpdateInfo
 import com.duyuni.app.data.UpdateStatus
 import kotlinx.coroutines.runBlocking
-import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
-import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
@@ -31,6 +30,7 @@ import java.io.File
 class AppUpdateManagerTest {
 
     private lateinit var context: Context
+    private val validSha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
     @Before
     fun setup() {
@@ -47,14 +47,12 @@ class AppUpdateManagerTest {
 
     @Test
     fun testVersionComparisons() {
-        // Equal versions
         assertEquals(0, AppUpdateManager.compareVersions("1.0", "1.0"))
         assertEquals(0, AppUpdateManager.compareVersions("v1.0", "1.0"))
         assertEquals(0, AppUpdateManager.compareVersions("1.0.0", "1.0"))
         assertFalse(AppUpdateManager.isNewerVersion("1.0", "1.0"))
         assertFalse(AppUpdateManager.isNewerVersion("v1.0", "1.0"))
 
-        // Remote is newer
         assertTrue(AppUpdateManager.compareVersions("1.1", "1.0") > 0)
         assertTrue(AppUpdateManager.compareVersions("v1.1", "1.0") > 0)
         assertTrue(AppUpdateManager.compareVersions("1.0.1", "1.0.0") > 0)
@@ -64,105 +62,111 @@ class AppUpdateManagerTest {
         assertTrue(AppUpdateManager.isNewerVersion("v1.1", "1.0"))
         assertTrue(AppUpdateManager.isNewerVersion("v2.0.0", "1.0"))
 
-        // Remote is older
         assertTrue(AppUpdateManager.compareVersions("1.0", "1.1") < 0)
         assertTrue(AppUpdateManager.compareVersions("0.9", "1.0") < 0)
         assertFalse(AppUpdateManager.isNewerVersion("0.9", "1.0"))
         assertFalse(AppUpdateManager.isNewerVersion("1.0", "1.1"))
     }
 
-    private val validSha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-
     @Test
-    fun testUpdateCheck_withMockClient_newerVersionAvailable() = runBlocking {
-        val mockJson = """
-            {
-              "tag_name": "v1.1",
-              "name": "Duyuni v1.1",
-              "body": "- Added new features\n- Bug fixes",
-              "published_at": "2026-10-12T14:00:00Z",
-              "assets": [
-                {
-                  "id": 12345,
-                  "name": "app-release.apk",
-                  "content_type": "application/vnd.android.package-archive",
-                  "size": 20000000,
-                  "digest": "sha256:$validSha256",
-                  "browser_download_url": "https://github.com/duyuni-app/duyuni/releases/download/v1.1/app-release.apk"
-                }
-              ]
+    fun testCheckForUpdate_higherFirestoreVersionCode_returnsAvailable() = runBlocking {
+        val manager = AppUpdateManager(context).apply {
+            testUpdateConfigFetcher = {
+                RemoteUpdatePayload(
+                    versionCode = 6L,
+                    versionName = "1.5",
+                    apkUrl = "https://cdn.example.com/duyuni/app-release.apk",
+                    sha256 = validSha256,
+                    releaseTitle = "Duyuni v1.5",
+                    releaseNotes = "Bug fixes",
+                    sizeBytes = 20_000_000L
+                )
             }
-        """.trimIndent()
+        }
 
-        val mockClient = createMockOkHttpClient(200, mockJson)
-        val manager = AppUpdateManager(context, mockClient)
-
-        val result = manager.checkForUpdate(currentVersion = "1.0")
+        val result = manager.checkForUpdate(currentVersion = "1.4", currentVersionCode = 5)
         assertTrue(result.isSuccess)
 
         val updateInfo = result.getOrNull()
         assertNotNull(updateInfo)
-        assertEquals("v1.1", updateInfo!!.tagName)
-        assertEquals("1.1", updateInfo.versionName)
-        assertEquals("Duyuni v1.1", updateInfo.releaseTitle)
-        assertEquals("- Added new features\n- Bug fixes", updateInfo.releaseNotes)
-        assertTrue(updateInfo.isUpdateAvailable)
-        assertEquals("app-release.apk", updateInfo.asset.name)
-        assertEquals(20000000L, updateInfo.asset.sizeBytes)
+        assertTrue(updateInfo!!.isUpdateAvailable)
+        assertEquals(6, updateInfo.versionCode)
+        assertEquals("1.5", updateInfo.versionName)
+        assertEquals("v1.5", updateInfo.tagName)
+        assertEquals("https://cdn.example.com/duyuni/app-release.apk", updateInfo.asset.downloadUrl)
         assertEquals(validSha256, updateInfo.sha256)
         assertEquals(validSha256, updateInfo.asset.sha256)
-
         assertTrue(manager.updateStatus.value is UpdateStatus.Available)
     }
 
     @Test
-    fun testUpdateCheck_withMockClient_sameVersionUpToDate() = runBlocking {
-        val mockJson = """
-            {
-              "tag_name": "v1.0",
-              "name": "v1.0",
-              "body": "Initial release",
-              "published_at": "2026-10-12T12:00:00Z",
-              "assets": [
-                {
-                  "id": 12345,
-                  "name": "app-release.apk",
-                  "content_type": "application/vnd.android.package-archive",
-                  "size": 20000000,
-                  "digest": "sha256:$validSha256",
-                  "browser_download_url": "https://github.com/duyuni-app/duyuni/releases/download/v1.0/app-release.apk"
-                }
-              ]
+    fun testCheckForUpdate_equalOrLowerFirestoreVersionCode_returnsUpToDate() = runBlocking {
+        val manager = AppUpdateManager(context).apply {
+            testUpdateConfigFetcher = {
+                RemoteUpdatePayload(
+                    versionCode = 5L,
+                    versionName = "1.4",
+                    apkUrl = "https://cdn.example.com/duyuni/app-release.apk",
+                    sha256 = validSha256
+                )
             }
-        """.trimIndent()
+        }
 
-        val mockClient = createMockOkHttpClient(200, mockJson)
-        val manager = AppUpdateManager(context, mockClient)
-
-        val result = manager.checkForUpdate(currentVersion = "1.0")
+        val result = manager.checkForUpdate(currentVersion = "1.4", currentVersionCode = 5)
         assertTrue(result.isSuccess)
-
-        val updateInfo = result.getOrNull()
-        assertNotNull(updateInfo)
-        assertFalse(updateInfo!!.isUpdateAvailable)
+        val updateInfo = result.getOrNull()!!
+        assertFalse(updateInfo.isUpdateAvailable)
+        assertEquals(5, updateInfo.versionCode)
         assertTrue(manager.updateStatus.value is UpdateStatus.UpToDate)
     }
 
     @Test
-    fun testUpdateCheck_withMockClient_noApkAssetReturnsFailure() = runBlocking {
-        val mockJson = """
-            {
-              "tag_name": "v1.1",
-              "name": "v1.1",
-              "body": "No APK",
-              "assets": []
+    fun testCheckForUpdate_nonHttpsUrl_failsClosed() = runBlocking {
+        val manager = AppUpdateManager(context).apply {
+            testUpdateConfigFetcher = {
+                RemoteUpdatePayload(
+                    versionCode = 6L,
+                    versionName = "1.5",
+                    apkUrl = "http://insecure.example.com/app-release.apk",
+                    sha256 = validSha256
+                )
             }
-        """.trimIndent()
+        }
 
-        val mockClient = createMockOkHttpClient(200, mockJson)
-        val manager = AppUpdateManager(context, mockClient)
+        val result = manager.checkForUpdate(currentVersion = "1.4", currentVersionCode = 5)
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is SecurityException)
+        assertTrue(manager.updateStatus.value is UpdateStatus.Error)
+    }
 
-        val result = manager.checkForUpdate(currentVersion = "1.0")
+    @Test
+    fun testCheckForUpdate_invalidOrMissingSha256_failsClosed() = runBlocking {
+        val manager = AppUpdateManager(context).apply {
+            testUpdateConfigFetcher = {
+                RemoteUpdatePayload(
+                    versionCode = 6L,
+                    versionName = "1.5",
+                    apkUrl = "https://cdn.example.com/duyuni/app-release.apk",
+                    sha256 = "not-a-valid-sha256"
+                )
+            }
+        }
+
+        val result = manager.checkForUpdate(currentVersion = "1.4", currentVersionCode = 5)
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is SecurityException)
+        assertTrue(manager.updateStatus.value is UpdateStatus.Error)
+    }
+
+    @Test
+    fun testCheckForUpdate_firestoreError_failsClosedWithoutFallback() = runBlocking {
+        val manager = AppUpdateManager(context).apply {
+            testUpdateConfigFetcher = {
+                throw IllegalStateException("Firestore unavailable")
+            }
+        }
+
+        val result = manager.checkForUpdate(currentVersion = "1.4", currentVersionCode = 5)
         assertTrue(result.isFailure)
         assertTrue(manager.updateStatus.value is UpdateStatus.Error)
     }
@@ -201,35 +205,6 @@ class AppUpdateManagerTest {
     }
 
     @Test
-    fun testUpdateCheck_missingSha256Digest_failsClosed() = runBlocking {
-        val mockJson = """
-            {
-              "tag_name": "v1.1",
-              "name": "Duyuni v1.1",
-              "body": "Release without digest",
-              "published_at": "2026-10-12T14:00:00Z",
-              "assets": [
-                {
-                  "id": 12345,
-                  "name": "app-release.apk",
-                  "content_type": "application/vnd.android.package-archive",
-                  "size": 20000000,
-                  "browser_download_url": "https://github.com/duyuni-app/duyuni/releases/download/v1.1/app-release.apk"
-                }
-              ]
-            }
-        """.trimIndent()
-
-        val mockClient = createMockOkHttpClient(200, mockJson)
-        val manager = AppUpdateManager(context, mockClient)
-
-        val result = manager.checkForUpdate(currentVersion = "1.0")
-        assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull() is SecurityException)
-        assertTrue(manager.updateStatus.value is UpdateStatus.Error)
-    }
-
-    @Test
     fun testDownloadUpdate_sha256Mismatch_deletesFileAndFails() = runBlocking {
         val apkBytes = "malicious-or-corrupted-apk-bytes".toByteArray()
         val expectedDifferentHash = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -250,11 +225,11 @@ class AppUpdateManagerTest {
         manager.clearCachedUpdates()
 
         val asset = ReleaseAsset(
-            id = 1L,
+            id = 6L,
             name = "app-release.apk",
             contentType = "application/vnd.android.package-archive",
             sizeBytes = apkBytes.size.toLong(),
-            downloadUrl = "https://example.com/app-release.apk",
+            downloadUrl = "https://cdn.example.com/app-release.apk",
             sha256 = expectedDifferentHash
         )
         val updateInfo = UpdateInfo(
@@ -266,7 +241,8 @@ class AppUpdateManagerTest {
             asset = asset,
             isUpdateAvailable = true,
             currentVersion = "1.4",
-            sha256 = expectedDifferentHash
+            sha256 = expectedDifferentHash,
+            versionCode = 6
         )
 
         val result = manager.downloadUpdate(updateInfo)
@@ -302,11 +278,11 @@ class AppUpdateManagerTest {
         manager.clearCachedUpdates()
 
         val asset = ReleaseAsset(
-            id = 2L,
+            id = 6L,
             name = "app-release.apk",
             contentType = "application/vnd.android.package-archive",
             sizeBytes = apkBytes.size.toLong(),
-            downloadUrl = "https://example.com/app-release.apk",
+            downloadUrl = "https://cdn.example.com/app-release.apk",
             sha256 = actualHash
         )
         val updateInfo = UpdateInfo(
@@ -318,7 +294,8 @@ class AppUpdateManagerTest {
             asset = asset,
             isUpdateAvailable = true,
             currentVersion = "1.4",
-            sha256 = actualHash
+            sha256 = actualHash,
+            versionCode = 6
         )
 
         val downloadResult = manager.downloadUpdate(updateInfo)
@@ -334,20 +311,5 @@ class AppUpdateManagerTest {
         assertTrue(installResult.exceptionOrNull() is SecurityException)
         assertFalse(downloadedApk.exists())
         assertTrue(manager.updateStatus.value is UpdateStatus.Error)
-    }
-
-    private fun createMockOkHttpClient(responseCode: Int, responseBody: String): OkHttpClient {
-        return OkHttpClient.Builder()
-            .addInterceptor { chain ->
-                val request = chain.request()
-                Response.Builder()
-                    .request(request)
-                    .protocol(Protocol.HTTP_1_1)
-                    .code(responseCode)
-                    .message(if (responseCode == 200) "OK" else "Error")
-                    .body(responseBody.toResponseBody("application/json".toMediaType()))
-                    .build()
-            }
-            .build()
     }
 }

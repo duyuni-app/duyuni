@@ -7,19 +7,25 @@ import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import com.duyuni.app.BuildConfig
+import com.google.firebase.FirebaseApp
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class ReleaseAsset(
     val id: Long,
@@ -39,7 +45,19 @@ data class UpdateInfo(
     val asset: ReleaseAsset,
     val isUpdateAvailable: Boolean,
     val currentVersion: String,
-    val sha256: String? = asset.sha256
+    val sha256: String? = asset.sha256,
+    val versionCode: Int = 0
+)
+
+internal data class RemoteUpdatePayload(
+    val versionCode: Long?,
+    val versionName: String?,
+    val apkUrl: String?,
+    val sha256: String?,
+    val releaseTitle: String? = null,
+    val releaseNotes: String? = null,
+    val publishedAt: String? = null,
+    val sizeBytes: Long? = null
 )
 
 sealed class UpdateStatus {
@@ -63,10 +81,11 @@ class AppUpdateManager(
     private val _updateStatus = MutableStateFlow<UpdateStatus>(UpdateStatus.Idle)
     val updateStatus: StateFlow<UpdateStatus> = _updateStatus.asStateFlow()
 
+    internal var testUpdateConfigFetcher: (suspend () -> RemoteUpdatePayload)? = null
+
     companion object {
-        const val GITHUB_OWNER = "duyuni-app"
-        const val GITHUB_REPO = "duyuni"
-        const val GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/duyuni-app/duyuni/releases/latest"
+        const val FIRESTORE_CONFIG_COLLECTION = "app_config"
+        const val FIRESTORE_UPDATE_DOCUMENT = "update"
         const val CACHE_DIR_NAME = "updates"
         const val DEFAULT_APK_NAME = "app-release.apk"
 
@@ -136,129 +155,124 @@ class AppUpdateManager(
         }
     }
 
+    fun getCurrentVersionCode(): Int {
+        return try {
+            BuildConfig.VERSION_CODE
+        } catch (e: Exception) {
+            try {
+                val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+                PackageInfoCompat.getLongVersionCode(pInfo).toInt()
+            } catch (e2: Exception) {
+                1
+            }
+        }
+    }
+
+    private suspend fun fetchFirestoreUpdatePayload(): RemoteUpdatePayload {
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            throw IllegalStateException("Firebase is not initialized")
+        }
+        val firestore = FirebaseFirestore.getInstance()
+        val snapshot = suspendCancellableCoroutine { cont ->
+            firestore.collection(FIRESTORE_CONFIG_COLLECTION)
+                .document(FIRESTORE_UPDATE_DOCUMENT)
+                .get(Source.SERVER)
+                .addOnSuccessListener { doc ->
+                    if (cont.isActive) cont.resume(doc)
+                }
+                .addOnFailureListener { e ->
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+        }
+        if (!snapshot.exists()) {
+            throw IllegalStateException("Update configuration document does not exist")
+        }
+        return RemoteUpdatePayload(
+            versionCode = snapshot.getLong("versionCode"),
+            versionName = snapshot.getString("versionName"),
+            apkUrl = snapshot.getString("apkUrl"),
+            sha256 = snapshot.getString("sha256"),
+            releaseTitle = snapshot.getString("releaseTitle"),
+            releaseNotes = snapshot.getString("releaseNotes"),
+            publishedAt = snapshot.getString("publishedAt"),
+            sizeBytes = snapshot.getLong("sizeBytes")
+        )
+    }
+
     suspend fun checkForUpdate(
         currentVersion: String = getCurrentVersionName(),
-        apiUrl: String = GITHUB_LATEST_RELEASE_URL
+        currentVersionCode: Int = getCurrentVersionCode()
     ): Result<UpdateInfo> = withContext(Dispatchers.IO) {
         _updateStatus.value = UpdateStatus.Checking
         try {
-            val request = Request.Builder()
-                .url(apiUrl)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "Duyuni-Android-App")
-                .get()
-                .build()
+            val payload = testUpdateConfigFetcher?.invoke() ?: fetchFirestoreUpdatePayload()
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    val errorMsg = "GitHub API returned HTTP ${response.code}: ${response.message}"
-                    _updateStatus.value = UpdateStatus.Error(errorMsg)
-                    return@withContext Result.failure(Exception(errorMsg))
-                }
-
-                val responseBody = response.body?.string() ?: ""
-                if (responseBody.isBlank()) {
-                    val errorMsg = "Empty response received from GitHub API"
-                    _updateStatus.value = UpdateStatus.Error(errorMsg)
-                    return@withContext Result.failure(Exception(errorMsg))
-                }
-
-                val json = JSONObject(responseBody)
-                val tagName = json.optString("tag_name", "")
-                val releaseTitle = json.optString("name", tagName)
-                val releaseNotes = json.optString("body", "")
-                val publishedAt = json.optString("published_at", "")
-                val remoteVersion = cleanVersion(tagName)
-
-                val assetsArray = json.optJSONArray("assets")
-                var apkAsset: ReleaseAsset? = null
-                val sha256AssetUrls = mutableMapOf<String, String>()
-                if (assetsArray != null) {
-                    for (i in 0 until assetsArray.length()) {
-                        val assetObj = assetsArray.getJSONObject(i)
-                        val assetName = assetObj.optString("name", "")
-                        val assetDownloadUrl = assetObj.optString("browser_download_url", "")
-                        if (assetName.endsWith(".sha256", ignoreCase = true) && assetDownloadUrl.isNotBlank()) {
-                            sha256AssetUrls[assetName.lowercase()] = assetDownloadUrl
-                        } else if (assetName.endsWith(".apk", ignoreCase = true)) {
-                            val candidate = ReleaseAsset(
-                                id = assetObj.optLong("id", 0L),
-                                name = assetName,
-                                contentType = assetObj.optString("content_type", "application/vnd.android.package-archive"),
-                                sizeBytes = assetObj.optLong("size", 0L),
-                                downloadUrl = assetDownloadUrl,
-                                sha256 = parseSha256Digest(assetObj.optString("digest", ""))
-                            )
-                            if (apkAsset == null || assetName.equals("app-release.apk", ignoreCase = true)) {
-                                apkAsset = candidate
-                            }
-                        }
-                    }
-                }
-
-                if (apkAsset == null || apkAsset.downloadUrl.isBlank()) {
-                    val errorMsg = "No APK asset found in latest GitHub release ($tagName)"
-                    _updateStatus.value = UpdateStatus.Error(errorMsg)
-                    return@withContext Result.failure(Exception(errorMsg))
-                }
-
-                var resolvedSha256 = apkAsset.sha256
-                if (resolvedSha256 == null) {
-                    val companionUrl = sha256AssetUrls["${apkAsset.name.lowercase()}.sha256"]
-                        ?: sha256AssetUrls.values.firstOrNull()
-                    if (companionUrl != null) {
-                        resolvedSha256 = fetchRemoteSha256(companionUrl)
-                    }
-                }
-
-                if (resolvedSha256 == null) {
-                    val errorMsg = "Missing or invalid SHA-256 digest for release asset (${apkAsset.name})"
-                    _updateStatus.value = UpdateStatus.Error(errorMsg)
-                    return@withContext Result.failure(SecurityException(errorMsg))
-                }
-
-                val verifiedAsset = apkAsset.copy(sha256 = resolvedSha256)
-                val isAvailable = isNewerVersion(remoteVersion, currentVersion)
-                val updateInfo = UpdateInfo(
-                    tagName = tagName,
-                    versionName = remoteVersion,
-                    releaseTitle = releaseTitle,
-                    releaseNotes = releaseNotes,
-                    publishedAt = publishedAt,
-                    asset = verifiedAsset,
-                    isUpdateAvailable = isAvailable,
-                    currentVersion = currentVersion,
-                    sha256 = resolvedSha256
-                )
-
-                if (isAvailable) {
-                    _updateStatus.value = UpdateStatus.Available(updateInfo)
-                } else {
-                    _updateStatus.value = UpdateStatus.UpToDate(currentVersion)
-                }
-
-                Result.success(updateInfo)
+            val remoteVersionCodeLong = payload.versionCode
+            if (remoteVersionCodeLong == null || remoteVersionCodeLong <= 0L) {
+                val errorMsg = "Missing or invalid versionCode in Firestore update configuration"
+                _updateStatus.value = UpdateStatus.Error(errorMsg)
+                return@withContext Result.failure(IllegalArgumentException(errorMsg))
             }
+
+            val rawVersionName = payload.versionName?.trim().orEmpty()
+            if (rawVersionName.isBlank()) {
+                val errorMsg = "Missing versionName in Firestore update configuration"
+                _updateStatus.value = UpdateStatus.Error(errorMsg)
+                return@withContext Result.failure(IllegalArgumentException(errorMsg))
+            }
+
+            val apkUrl = payload.apkUrl?.trim().orEmpty()
+            if (!apkUrl.startsWith("https://", ignoreCase = true)) {
+                val errorMsg = "Invalid APK download URL: HTTPS is required"
+                _updateStatus.value = UpdateStatus.Error(errorMsg)
+                return@withContext Result.failure(SecurityException(errorMsg))
+            }
+
+            val resolvedSha256 = parseSha256Digest(payload.sha256)
+            if (resolvedSha256 == null) {
+                val errorMsg = "Missing or invalid SHA-256 digest in Firestore update configuration"
+                _updateStatus.value = UpdateStatus.Error(errorMsg)
+                return@withContext Result.failure(SecurityException(errorMsg))
+            }
+
+            val remoteVersion = cleanVersion(rawVersionName)
+            val remoteVersionCode = remoteVersionCodeLong.toInt()
+            val tagName = if (rawVersionName.startsWith("v", ignoreCase = true)) rawVersionName else "v$remoteVersion"
+
+            val apkAsset = ReleaseAsset(
+                id = remoteVersionCodeLong,
+                name = DEFAULT_APK_NAME,
+                contentType = "application/vnd.android.package-archive",
+                sizeBytes = payload.sizeBytes ?: 0L,
+                downloadUrl = apkUrl,
+                sha256 = resolvedSha256
+            )
+
+            val isAvailable = remoteVersionCodeLong > currentVersionCode.toLong()
+            val updateInfo = UpdateInfo(
+                tagName = tagName,
+                versionName = remoteVersion,
+                releaseTitle = payload.releaseTitle?.takeIf { it.isNotBlank() } ?: tagName,
+                releaseNotes = payload.releaseNotes ?: "",
+                publishedAt = payload.publishedAt ?: "",
+                asset = apkAsset,
+                isUpdateAvailable = isAvailable,
+                currentVersion = currentVersion,
+                sha256 = resolvedSha256,
+                versionCode = remoteVersionCode
+            )
+
+            if (isAvailable) {
+                _updateStatus.value = UpdateStatus.Available(updateInfo)
+            } else {
+                _updateStatus.value = UpdateStatus.UpToDate(currentVersion)
+            }
+
+            Result.success(updateInfo)
         } catch (e: Exception) {
             Log.e("AppUpdateManager", "Failed to check for updates: ${e.message}", e)
             _updateStatus.value = UpdateStatus.Error(e.message ?: "Unknown error checking update", e)
             Result.failure(e)
-        }
-    }
-
-    private fun fetchRemoteSha256(url: String): String? {
-        return try {
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Duyuni-Android-App")
-                .get()
-                .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                parseSha256Digest(response.body?.string())
-            }
-        } catch (_: Exception) {
-            null
         }
     }
 
