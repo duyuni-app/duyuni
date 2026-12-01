@@ -2,8 +2,7 @@ name: Release APK
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [ main ]
 
 permissions:
   contents: write
@@ -22,6 +21,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+
       - name: Decode Keystore
         run: |
           mkdir -p app/keystore
@@ -39,12 +43,11 @@ jobs:
           printf 'RELEASE_KEY_PASSWORD=%s\n' "$RELEASE_KEY_PASSWORD" >> local.properties
 
       - name: Build Release APK
-        run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleRelease
+        run: gradle :app:assembleRelease
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          name: ${{ github.ref_name }}
+          tag_name: v1.4-build-${{ github.run_number }}
+          name: Duyuni v1.4 Build ${{ github.run_number }}
           files: app/build/outputs/apk/release/app-release.apk
