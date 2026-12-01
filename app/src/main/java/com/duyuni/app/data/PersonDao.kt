@@ -19,6 +19,9 @@ interface PersonDao {
     @Query("SELECT * FROM people WHERE userId = :userId AND isDeleted = 0")
     suspend fun getPeopleListDirect(userId: String): List<Person>
 
+    @Query("SELECT * FROM people WHERE userId = :userId")
+    suspend fun getAllPeopleListDirect(userId: String): List<Person>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPerson(person: Person)
 

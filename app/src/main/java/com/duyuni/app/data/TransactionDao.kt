@@ -22,6 +22,12 @@ interface TransactionDao {
     @Query("SELECT * FROM debt_transactions WHERE userId = :userId AND isDeleted = 0")
     suspend fun getTransactionsListDirect(userId: String): List<DebtTransaction>
 
+    @Query("SELECT * FROM debt_transactions WHERE userId = :userId")
+    suspend fun getAllTransactionsListDirect(userId: String): List<DebtTransaction>
+
+    @Query("SELECT * FROM debt_transactions WHERE userId = :userId AND isDeleted = 0 AND dueDate IS NOT NULL AND reminderDaysBefore IS NOT NULL")
+    suspend fun getTransactionsWithReminderDirect(userId: String): List<DebtTransaction>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTransaction(transaction: DebtTransaction)
 

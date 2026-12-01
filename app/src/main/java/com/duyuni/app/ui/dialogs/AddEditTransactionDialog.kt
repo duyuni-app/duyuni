@@ -79,6 +79,7 @@ import com.duyuni.app.ui.theme.DebtYouOweColor
 import com.duyuni.app.util.AppLanguageManager
 import com.duyuni.app.util.Formatters
 import com.duyuni.app.util.LocalStrings
+import java.math.BigDecimal
 import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,6 +89,7 @@ fun AddEditTransactionDialog(
     peopleList: List<PersonWithBalance>,
     preselectedPersonId: String? = null,
     defaultType: TransactionType = TransactionType.LENT,
+    isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (
         personId: String,
@@ -104,6 +106,13 @@ fun AddEditTransactionDialog(
 ) {
     val context = LocalContext.current
     val strings = LocalStrings.current
+    var isClicked by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isSaving) {
+        if (!isSaving) {
+            isClicked = false
+        }
+    }
 
     var selectedCurrency by remember {
         mutableStateOf(transactionToEdit?.currencyCode ?: "DZD")
@@ -175,8 +184,7 @@ fun AddEditTransactionDialog(
     var amountText by remember {
         mutableStateOf(
             if (transactionToEdit != null) {
-                if (transactionToEdit.amount % 1.0 == 0.0) transactionToEdit.amount.toLong().toString()
-                else transactionToEdit.amount.toString()
+                Formatters.formatEditableAmount(transactionToEdit.amount)
             } else ""
         )
     }
@@ -221,7 +229,7 @@ fun AddEditTransactionDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving && !isClicked) onDismiss() },
         title = {
             Text(
                 text = if (transactionToEdit == null) strings.recordNewDebtTitle else strings.editDebtTitle,
@@ -460,7 +468,7 @@ fun AddEditTransactionDialog(
                 DuyuniTextField(
                     value = amountText,
                     onValueChange = {
-                        amountText = it.filter { char -> char.isDigit() || char == '.' }
+                        amountText = Formatters.sanitizeAmountInput(it)
                         amountError = null
                     },
                     label = { Text(amountInputLabel) },
@@ -606,22 +614,24 @@ fun AddEditTransactionDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    if (isSaving || isClicked) return@Button
                     val person = selectedPerson
                     if (person == null) {
                         amountError = strings.validationPersonRequired
                         return@Button
                     }
-                    val amountVal = amountText.toDoubleOrNull()
-                    if (amountVal == null || amountVal <= 0.0) {
+                    val amountBd = Formatters.parseAmount(amountText)
+                    if (amountBd == null || amountBd <= BigDecimal.ZERO) {
                         amountError = strings.validationAmountRequired
                         return@Button
                     }
 
+                    isClicked = true
                     onSave(
                         person.person.id,
                         person.person.fullName,
                         selectedType,
-                        amountVal,
+                        amountBd.toDouble(),
                         txDateMillis,
                         if (hasDueDate) dueDateMillis else null,
                         if (hasDueDate) selectedReminderDays else null,
@@ -629,6 +639,7 @@ fun AddEditTransactionDialog(
                         selectedCurrency
                     )
                 },
+                enabled = !isSaving && !isClicked,
                 modifier = Modifier.testTag("save_transaction_button"),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (selectedType == TransactionType.LENT) DebtOwedToYouColor else DebtYouOweColor
@@ -640,6 +651,7 @@ fun AddEditTransactionDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
+                enabled = !isSaving && !isClicked,
                 modifier = Modifier.testTag("cancel_transaction_button")
             ) {
                 Text(strings.cancel)

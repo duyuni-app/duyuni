@@ -74,7 +74,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       if (hasReleaseSigning) {
         signingConfig = signingConfigs.getByName("release")
@@ -85,6 +86,7 @@ android {
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
     targetCompatibility = JavaVersion.VERSION_11
+    isCoreLibraryDesugaringEnabled = true
   }
   buildFeatures {
     compose = true
@@ -170,6 +172,7 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
+  coreLibraryDesugaring(libs.desugar.jdk.libs)
 }
 
 abstract class RestoreDebugKeystoreTask : DefaultTask() {
@@ -262,4 +265,38 @@ val restoreDebugKeystore = tasks.register<RestoreDebugKeystoreTask>("restoreDebu
 
 tasks.named("preBuild").configure {
   dependsOn(restoreDebugKeystore)
+}
+
+abstract class VerifyReleaseSigningTask : DefaultTask() {
+  @get:Input
+  abstract val releaseSigningConfigured: Property<Boolean>
+
+  @get:Input
+  abstract val keystorePath: Property<String>
+
+  @TaskAction
+  fun verify() {
+    if (!releaseSigningConfigured.get()) {
+      throw GradleException(
+        "Release signing configuration is missing! Provide RELEASE_STORE_PASSWORD, " +
+          "RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD, and a valid keystore file in " +
+          "local.properties (expected keystore: ${keystorePath.get()})."
+      )
+    }
+  }
+}
+
+val verifyReleaseSigning = tasks.register<VerifyReleaseSigningTask>("verifyReleaseSigning") {
+  description = "Fails release builds if release signing credentials or keystore file are missing"
+  releaseSigningConfigured.set(hasReleaseSigning)
+  keystorePath.set(releaseStoreFile.absolutePath)
+}
+
+tasks.matching {
+  it.name == "preReleaseBuild" ||
+    it.name == "packageRelease" ||
+    it.name == "packageReleaseBundle" ||
+    it.name == "signReleaseBundle"
+}.configureEach {
+  dependsOn(verifyReleaseSigning)
 }

@@ -23,3 +23,4 @@ app/keystore/
 *.base64
 RELEASE_KEYSTORE_INFO.txt
 keystore.properties
+firebase-debug.log

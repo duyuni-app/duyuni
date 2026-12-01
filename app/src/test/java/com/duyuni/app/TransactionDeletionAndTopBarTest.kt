@@ -415,6 +415,11 @@ class TransactionDeletionAndTopBarTest {
         context.getSharedPreferences("dain_auth_prefs", Context.MODE_PRIVATE).edit().clear().commit()
 
         val authManager1 = AuthManager(context)
+        authManager1.testFirebaseOps = object : AuthManager.FirebaseEmailTestOps {
+            override suspend fun signIn(email: String, pass: String): Result<com.google.firebase.auth.FirebaseUser?> = Result.success(null)
+            override fun getCurrentEmail(): String = "tester@gmail.com"
+            override fun isEmailVerified(): Boolean = true
+        }
         val signInRes = authManager1.signInWithEmail("tester@gmail.com", "pass123")
         assertTrue(signInRes.isSuccess)
 

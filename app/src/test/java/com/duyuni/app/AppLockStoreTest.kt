@@ -30,6 +30,7 @@ class AppLockStoreTest {
     @Test
     fun defaultStateNotEnabled() {
         assertFalse(store.isEnabled())
+        assertFalse(store.isLocked())
         assertEquals(0, store.getFailedAttempts())
         assertFalse(store.isLockedOut())
         assertEquals(0L, store.getLockoutUntil())
@@ -124,16 +125,33 @@ class AppLockStoreTest {
     @Test
     fun clearAllWipesEverything() {
         store.setPin("4321")
+        store.setLocked(true)
         store.setLastBackgroundTimestamp(123456789L)
         store.recordFailedAttempt()
 
         store.clearAll()
 
         assertFalse(store.isEnabled())
+        assertFalse(store.isLocked())
         assertFalse(store.verifyPin("4321"))
         assertEquals(0, store.getFailedAttempts())
         assertEquals(0L, store.getLastBackgroundTimestamp())
         assertFalse(store.isLockedOut())
+    }
+
+    @Test
+    fun setLockedPersistsAcrossInstancesAndResetsOnPinSetOrDisable() {
+        store.setLocked(true)
+        assertTrue(AppLockStore(context).isLocked())
+
+        store.setPin("1234")
+        assertFalse(AppLockStore(context).isLocked())
+
+        store.setLocked(true)
+        assertTrue(AppLockStore(context).isLocked())
+
+        store.disable()
+        assertFalse(AppLockStore(context).isLocked())
     }
 
     @Test

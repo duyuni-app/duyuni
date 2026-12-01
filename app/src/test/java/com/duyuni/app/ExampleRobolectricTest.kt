@@ -25,6 +25,11 @@ class ExampleRobolectricTest {
     context.getSharedPreferences("dain_auth_prefs", Context.MODE_PRIVATE).edit().clear().commit()
 
     val authManager = com.duyuni.app.data.AuthManager(context)
+    authManager.testFirebaseOps = object : com.duyuni.app.data.AuthManager.FirebaseEmailTestOps {
+      override suspend fun signIn(email: String, pass: String): Result<com.google.firebase.auth.FirebaseUser?> = Result.success(null)
+      override fun getCurrentEmail(): String = "tester@example.com"
+      override fun isEmailVerified(): Boolean = true
+    }
     val result = authManager.signInWithEmail("tester@example.com", "password123")
     org.junit.Assert.assertTrue(result.isSuccess)
 
@@ -66,6 +71,11 @@ class ExampleRobolectricTest {
     assertEquals(com.duyuni.app.data.AuthState.Unauthenticated, authManager.authState.value)
 
     // 2. User signs in with email/password
+    authManager.testFirebaseOps = object : com.duyuni.app.data.AuthManager.FirebaseEmailTestOps {
+      override suspend fun signIn(email: String, pass: String): Result<com.google.firebase.auth.FirebaseUser?> = Result.success(null)
+      override fun getCurrentEmail(): String = "user@example.com"
+      override fun isEmailVerified(): Boolean = true
+    }
     val result = authManager.signInWithEmail("user@example.com", "password123")
     org.junit.Assert.assertTrue(result.isSuccess)
     val session = result.getOrNull()!!
@@ -112,6 +122,49 @@ class ExampleRobolectricTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val apps = com.google.firebase.FirebaseApp.getApps(context)
     println("Firebase apps count: ${apps.size}")
+  }
+
+  @Test
+  fun `auth operations fail explicitly when Firebase Auth is not initialized`() = kotlinx.coroutines.runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    context.getSharedPreferences("dain_auth_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+    val authManager = com.duyuni.app.data.AuthManager(context)
+
+    val signInRes = authManager.signInWithEmail("user@example.com", "password123")
+    org.junit.Assert.assertTrue(signInRes.isFailure)
+    assertEquals("Firebase Auth is not initialized.", signInRes.exceptionOrNull()?.message)
+
+    val signUpRes = authManager.signUpWithEmail("user@example.com", "password123")
+    org.junit.Assert.assertTrue(signUpRes.isFailure)
+    assertEquals("Firebase Auth is not initialized.", signUpRes.exceptionOrNull()?.message)
+
+    val resendRes = authManager.resendVerificationEmail()
+    org.junit.Assert.assertTrue(resendRes.isFailure)
+    assertEquals("Firebase Auth is not initialized.", resendRes.exceptionOrNull()?.message)
+
+    val reauthPassRes = authManager.reauthenticateWithPassword("password123")
+    org.junit.Assert.assertTrue(reauthPassRes.isFailure)
+    assertEquals("Firebase Auth is not initialized.", reauthPassRes.exceptionOrNull()?.message)
+
+    val reauthGoogleRes = authManager.reauthenticateWithGoogle(context)
+    org.junit.Assert.assertTrue(reauthGoogleRes.isFailure)
+    assertEquals("Google session is unavailable. Please sign in again.", reauthGoogleRes.exceptionOrNull()?.message)
+
+    val changePassRes = authManager.changePassword("oldPass123", "newPass123")
+    org.junit.Assert.assertTrue(changePassRes.isFailure)
+    assertEquals("Firebase Auth is not initialized.", changePassRes.exceptionOrNull()?.message)
+
+    val createPassRes = authManager.createPassword("newPass123", context)
+    org.junit.Assert.assertTrue(createPassRes.isFailure)
+    assertEquals("Firebase Auth is not initialized.", createPassRes.exceptionOrNull()?.message)
+
+    val deletePassRes = authManager.deleteAccountWithPassword("password123") {}
+    org.junit.Assert.assertTrue(deletePassRes.isFailure)
+    assertEquals("Firebase Auth is not initialized.", deletePassRes.exceptionOrNull()?.message)
+
+    val deleteGoogleRes = authManager.deleteAccountWithGoogle(context) {}
+    org.junit.Assert.assertTrue(deleteGoogleRes.isFailure)
+    assertEquals("Firebase Auth is not initialized.", deleteGoogleRes.exceptionOrNull()?.message)
   }
 
   @Test

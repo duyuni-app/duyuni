@@ -2,13 +2,16 @@ package com.duyuni.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.provider.Settings
 import java.security.MessageDigest
 import java.security.SecureRandom
 
 class AppLockStore(context: Context) {
 
+    private val appContext: Context = context.applicationContext
+
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     companion object {
         private const val PREFS_NAME = "app_lock_prefs"
@@ -16,8 +19,10 @@ class AppLockStore(context: Context) {
         private const val KEY_PIN_HASH = "pin_hash"
         private const val KEY_PIN_SALT = "pin_salt"
         private const val KEY_LAST_BG_TIMESTAMP = "last_background_timestamp"
+        private const val KEY_LAST_BG_BOOT_COUNT = "last_background_boot_count"
         private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
         private const val KEY_LOCKOUT_UNTIL = "lockout_until"
+        private const val KEY_IS_LOCKED = "is_locked"
 
         const val MAX_FAILED_ATTEMPTS = 8
         const val LOCKOUT_DURATION_MS = 30L * 60 * 1000  // 30 minutes
@@ -52,19 +57,25 @@ class AppLockStore(context: Context) {
             .putString(KEY_PIN_SALT, saltHex)
             .putString(KEY_PIN_HASH, hash)
             .putBoolean(KEY_ENABLED, true)
+            .putBoolean(KEY_IS_LOCKED, false)
             .putInt(KEY_FAILED_ATTEMPTS, 0)
             .remove(KEY_LOCKOUT_UNTIL)
-            .apply()
+            .remove(KEY_LAST_BG_TIMESTAMP)
+            .remove(KEY_LAST_BG_BOOT_COUNT)
+            .commit()
     }
 
     fun disable() {
         prefs.edit()
             .putBoolean(KEY_ENABLED, false)
+            .putBoolean(KEY_IS_LOCKED, false)
             .remove(KEY_PIN_HASH)
             .remove(KEY_PIN_SALT)
             .putInt(KEY_FAILED_ATTEMPTS, 0)
             .remove(KEY_LOCKOUT_UNTIL)
-            .apply()
+            .remove(KEY_LAST_BG_TIMESTAMP)
+            .remove(KEY_LAST_BG_BOOT_COUNT)
+            .commit()
     }
 
     fun verifyPin(pin: String): Boolean {
@@ -92,14 +103,40 @@ class AppLockStore(context: Context) {
         prefs.edit().putInt(KEY_FAILED_ATTEMPTS, 0).remove(KEY_LOCKOUT_UNTIL).apply()
     }
 
-    // --- Background timestamp ---
+    // --- Lock state ---
+    fun isLocked(): Boolean = prefs.getBoolean(KEY_IS_LOCKED, false)
+    fun setLocked(locked: Boolean) {
+        prefs.edit().putBoolean(KEY_IS_LOCKED, locked).commit()
+    }
+
+    // --- Background timestamp & boot count ---
     fun getLastBackgroundTimestamp(): Long = prefs.getLong(KEY_LAST_BG_TIMESTAMP, 0L)
     fun setLastBackgroundTimestamp(ts: Long) {
-        prefs.edit().putLong(KEY_LAST_BG_TIMESTAMP, ts).apply()
+        prefs.edit().putLong(KEY_LAST_BG_TIMESTAMP, ts).commit()
+    }
+
+    fun getCurrentBootCount(): Int {
+        return try {
+            Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        } catch (_: Exception) {
+            -1
+        }
+    }
+
+    fun getLastBackgroundBootCount(): Int = prefs.getInt(KEY_LAST_BG_BOOT_COUNT, -1)
+    fun setLastBackgroundBootCount(bootCount: Int) {
+        prefs.edit().putInt(KEY_LAST_BG_BOOT_COUNT, bootCount).commit()
+    }
+
+    fun clearBackgroundState() {
+        prefs.edit()
+            .remove(KEY_LAST_BG_TIMESTAMP)
+            .remove(KEY_LAST_BG_BOOT_COUNT)
+            .commit()
     }
 
     // --- Reset for account deletion ---
     fun clearAll() {
-        prefs.edit().clear().apply()
+        prefs.edit().clear().commit()
     }
 }

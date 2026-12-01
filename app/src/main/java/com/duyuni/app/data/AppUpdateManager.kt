@@ -18,6 +18,7 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class ReleaseAsset(
@@ -25,7 +26,8 @@ data class ReleaseAsset(
     val name: String,
     val contentType: String,
     val sizeBytes: Long,
-    val downloadUrl: String
+    val downloadUrl: String,
+    val sha256: String? = null
 )
 
 data class UpdateInfo(
@@ -36,7 +38,8 @@ data class UpdateInfo(
     val publishedAt: String,
     val asset: ReleaseAsset,
     val isUpdateAvailable: Boolean,
-    val currentVersion: String
+    val currentVersion: String,
+    val sha256: String? = asset.sha256
 )
 
 sealed class UpdateStatus {
@@ -92,6 +95,32 @@ class AppUpdateManager(
         fun isNewerVersion(remoteVersion: String, currentVersion: String): Boolean {
             return compareVersions(remoteVersion, currentVersion) > 0
         }
+
+        private val SHA256_EXACT_REGEX = Regex("^[a-fA-F0-9]{64}$")
+        private val SHA256_TOKEN_REGEX = Regex("\\b([a-fA-F0-9]{64})\\b")
+
+        fun parseSha256Digest(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val cleaned = raw.trim()
+                .removePrefix("sha256:")
+                .removePrefix("SHA256:")
+                .trim()
+            val match = SHA256_EXACT_REGEX.find(cleaned)
+                ?: SHA256_TOKEN_REGEX.find(cleaned)
+            return match?.value?.lowercase()
+        }
+
+        fun computeSha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(8192)
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    digest.update(buffer, 0, read)
+                }
+            }
+            return digest.digest().joinToString("") { "%02x".format(it) }
+        }
     }
 
     fun getCurrentVersionName(): String {
@@ -143,20 +172,25 @@ class AppUpdateManager(
 
                 val assetsArray = json.optJSONArray("assets")
                 var apkAsset: ReleaseAsset? = null
+                val sha256AssetUrls = mutableMapOf<String, String>()
                 if (assetsArray != null) {
                     for (i in 0 until assetsArray.length()) {
                         val assetObj = assetsArray.getJSONObject(i)
                         val assetName = assetObj.optString("name", "")
-                        if (assetName.endsWith(".apk", ignoreCase = true)) {
-                            apkAsset = ReleaseAsset(
+                        val assetDownloadUrl = assetObj.optString("browser_download_url", "")
+                        if (assetName.endsWith(".sha256", ignoreCase = true) && assetDownloadUrl.isNotBlank()) {
+                            sha256AssetUrls[assetName.lowercase()] = assetDownloadUrl
+                        } else if (assetName.endsWith(".apk", ignoreCase = true)) {
+                            val candidate = ReleaseAsset(
                                 id = assetObj.optLong("id", 0L),
                                 name = assetName,
                                 contentType = assetObj.optString("content_type", "application/vnd.android.package-archive"),
                                 sizeBytes = assetObj.optLong("size", 0L),
-                                downloadUrl = assetObj.optString("browser_download_url", "")
+                                downloadUrl = assetDownloadUrl,
+                                sha256 = parseSha256Digest(assetObj.optString("digest", ""))
                             )
-                            if (assetName.equals("app-release.apk", ignoreCase = true)) {
-                                break
+                            if (apkAsset == null || assetName.equals("app-release.apk", ignoreCase = true)) {
+                                apkAsset = candidate
                             }
                         }
                     }
@@ -168,6 +202,22 @@ class AppUpdateManager(
                     return@withContext Result.failure(Exception(errorMsg))
                 }
 
+                var resolvedSha256 = apkAsset.sha256
+                if (resolvedSha256 == null) {
+                    val companionUrl = sha256AssetUrls["${apkAsset.name.lowercase()}.sha256"]
+                        ?: sha256AssetUrls.values.firstOrNull()
+                    if (companionUrl != null) {
+                        resolvedSha256 = fetchRemoteSha256(companionUrl)
+                    }
+                }
+
+                if (resolvedSha256 == null) {
+                    val errorMsg = "Missing or invalid SHA-256 digest for release asset (${apkAsset.name})"
+                    _updateStatus.value = UpdateStatus.Error(errorMsg)
+                    return@withContext Result.failure(SecurityException(errorMsg))
+                }
+
+                val verifiedAsset = apkAsset.copy(sha256 = resolvedSha256)
                 val isAvailable = isNewerVersion(remoteVersion, currentVersion)
                 val updateInfo = UpdateInfo(
                     tagName = tagName,
@@ -175,9 +225,10 @@ class AppUpdateManager(
                     releaseTitle = releaseTitle,
                     releaseNotes = releaseNotes,
                     publishedAt = publishedAt,
-                    asset = apkAsset,
+                    asset = verifiedAsset,
                     isUpdateAvailable = isAvailable,
-                    currentVersion = currentVersion
+                    currentVersion = currentVersion,
+                    sha256 = resolvedSha256
                 )
 
                 if (isAvailable) {
@@ -195,10 +246,33 @@ class AppUpdateManager(
         }
     }
 
+    private fun fetchRemoteSha256(url: String): String? {
+        return try {
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Duyuni-Android-App")
+                .get()
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                parseSha256Digest(response.body?.string())
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun downloadUpdate(
         updateInfo: UpdateInfo,
         onProgress: ((downloaded: Long, total: Long, percent: Int) -> Unit)? = null
     ): Result<File> = withContext(Dispatchers.IO) {
+        val expectedSha256 = parseSha256Digest(updateInfo.sha256 ?: updateInfo.asset.sha256)
+        if (expectedSha256 == null) {
+            val errorMsg = "Missing expected SHA-256 digest; refusing unverified APK download."
+            _updateStatus.value = UpdateStatus.Error(errorMsg)
+            return@withContext Result.failure(SecurityException(errorMsg))
+        }
+
         val apkAsset = updateInfo.asset
         val targetFileName = apkAsset.name.ifBlank { DEFAULT_APK_NAME }
         val updatesDir = File(context.cacheDir, CACHE_DIR_NAME)
@@ -249,6 +323,17 @@ class AppUpdateManager(
                         }
                         output.flush()
                     }
+                }
+
+                val actualSha256 = computeSha256(tempFile)
+                if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                    tempFile.delete()
+                    if (targetFile.exists()) targetFile.delete()
+                    val errorMsg = "APK integrity check failed (SHA-256 mismatch)."
+                    _updateStatus.value = UpdateStatus.Error(errorMsg)
+                    return@withContext Result.failure(
+                        SecurityException("$errorMsg Expected $expectedSha256, got $actualSha256")
+                    )
                 }
 
                 if (tempFile.exists()) {
@@ -310,8 +395,30 @@ class AppUpdateManager(
         }
     }
 
-    fun installApk(apkFile: File): Result<Unit> {
+    fun installApk(apkFile: File, expectedSha256: String? = null): Result<Unit> {
         return try {
+            val targetHash = parseSha256Digest(expectedSha256)
+                ?: (_updateStatus.value as? UpdateStatus.Downloaded)?.let {
+                    parseSha256Digest(it.info.sha256 ?: it.info.asset.sha256)
+                }
+            if (targetHash == null) {
+                val errorMsg = "Missing expected SHA-256 digest; refusing to install APK."
+                _updateStatus.value = UpdateStatus.Error(errorMsg)
+                return Result.failure(SecurityException(errorMsg))
+            }
+            if (!apkFile.exists()) {
+                val errorMsg = "Downloaded APK file no longer exists."
+                _updateStatus.value = UpdateStatus.Error(errorMsg)
+                return Result.failure(IllegalStateException(errorMsg))
+            }
+            val actualHash = computeSha256(apkFile)
+            if (!actualHash.equals(targetHash, ignoreCase = true)) {
+                apkFile.delete()
+                val errorMsg = "APK integrity check failed before installation."
+                _updateStatus.value = UpdateStatus.Error(errorMsg)
+                return Result.failure(SecurityException("$errorMsg Expected $targetHash, got $actualHash"))
+            }
+
             val intent = createInstallIntent(apkFile)
             context.startActivity(intent)
             Result.success(Unit)

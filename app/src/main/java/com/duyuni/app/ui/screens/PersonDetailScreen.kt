@@ -603,6 +603,7 @@ fun PersonDetailScreen(
                 items(filteredTransactions, key = { it.transaction.id }) { txWithRepayments ->
                     TransactionDetailCard(
                         txWithRepayments = txWithRepayments,
+                        isBalancesHidden = isBalancesHidden,
                         onRecordPayment = { onRecordPayment(txWithRepayments) },
                         onEdit = { onEditTransaction(txWithRepayments) },
                         onDelete = { transactionToDelete = txWithRepayments.transaction.id }
@@ -617,6 +618,7 @@ fun PersonDetailScreen(
 @Composable
 fun TransactionDetailCard(
     txWithRepayments: TransactionWithRepayments,
+    isBalancesHidden: Boolean = false,
     onRecordPayment: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -718,7 +720,10 @@ fun TransactionDetailCard(
                         color = MaterialTheme.colorScheme.outline
                     )
                     Text(
-                        text = Formatters.formatCurrency(tx.amount, tx.currencyCode),
+                        text = Formatters.maskIfHidden(
+                            Formatters.formatCurrency(tx.amount, tx.currencyCode),
+                            isBalancesHidden
+                        ),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = if (isLent) DebtOwedToYouColor else DebtYouOweColor
@@ -738,7 +743,10 @@ fun TransactionDetailCard(
                         textAlign = TextAlign.End
                     )
                     Text(
-                        text = Formatters.formatCurrency(txWithRepayments.remainingAmount, tx.currencyCode),
+                        text = Formatters.maskIfHidden(
+                            Formatters.formatCurrency(txWithRepayments.remainingAmount, tx.currencyCode),
+                            isBalancesHidden
+                        ),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Black,
                         color = if (txWithRepayments.computedStatus == DebtStatus.PAID) DebtSettledColor
@@ -797,7 +805,12 @@ fun TransactionDetailCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${strings.repaymentsHistory} (${txWithRepayments.repayments.size}) • ${strings.repaidAmount}: ${Formatters.formatCurrency(txWithRepayments.totalRepaid, tx.currencyCode)}",
+                        text = "${strings.repaymentsHistory} (${txWithRepayments.repayments.size}) • ${strings.repaidAmount}: ${
+                            Formatters.maskIfHidden(
+                                Formatters.formatCurrency(txWithRepayments.totalRepaid, tx.currencyCode),
+                                isBalancesHidden
+                            )
+                        }",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary
@@ -831,7 +844,10 @@ fun TransactionDetailCard(
                                 ) {
                                     Column {
                                         Text(
-                                            text = Formatters.formatCurrency(rep.amount, tx.currencyCode),
+                                            text = Formatters.maskIfHidden(
+                                                Formatters.formatCurrency(rep.amount, tx.currencyCode),
+                                                isBalancesHidden
+                                            ),
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = DebtOwedToYouColor

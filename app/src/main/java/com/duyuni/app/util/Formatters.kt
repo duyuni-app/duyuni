@@ -2,13 +2,16 @@ package com.duyuni.app.util
 
 import com.duyuni.app.model.AppCurrency
 import com.duyuni.app.model.DueState
+import java.math.BigDecimal
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.text.SimpleDateFormat
-import java.util.Calendar
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 object Formatters {
 
@@ -71,20 +74,70 @@ object Formatters {
         val builder = java.lang.StringBuilder(input.length)
         for (char in input) {
             when (char) {
-                '٠' -> builder.append('0')
-                '١' -> builder.append('1')
-                '٢' -> builder.append('2')
-                '٣' -> builder.append('3')
-                '٤' -> builder.append('4')
-                '٥' -> builder.append('5')
-                '٦' -> builder.append('6')
-                '٧' -> builder.append('7')
-                '٨' -> builder.append('8')
-                '٩' -> builder.append('9')
+                '٠', '۰' -> builder.append('0')
+                '١', '۱' -> builder.append('1')
+                '٢', '۲' -> builder.append('2')
+                '٣', '۳' -> builder.append('3')
+                '٤', '۴' -> builder.append('4')
+                '٥', '۵' -> builder.append('5')
+                '٦', '۶' -> builder.append('6')
+                '٧', '۷' -> builder.append('7')
+                '٨', '۸' -> builder.append('8')
+                '٩', '۹' -> builder.append('9')
                 else -> builder.append(char)
             }
         }
         return builder.toString()
+    }
+
+    private val US_GROUPED_AMOUNT_REGEX = Regex("^\\d{1,3}(,\\d{3})+(\\.\\d+)?$")
+    private val EU_GROUPED_AMOUNT_REGEX = Regex("^\\d{1,3}(\\.\\d{3})+(,\\d+)?$")
+
+    fun sanitizeAmountInput(input: String): String {
+        val western = toWesternDigits(input)
+            .replace("\u066C", "") // Arabic thousands separator (٬)
+            .replace("\\s+".toRegex(), "")
+
+        val normalizedInput = when {
+            US_GROUPED_AMOUNT_REGEX.matches(western) -> western.replace(",", "")
+            EU_GROUPED_AMOUNT_REGEX.matches(western) -> western.replace(".", "").replace(',', '.')
+            else -> western
+        }
+
+        val sb = java.lang.StringBuilder(normalizedInput.length)
+        var hasDecimal = false
+        for (char in normalizedInput) {
+            when {
+                char in '0'..'9' -> sb.append(char)
+                (char == '.' || char == ',' || char == '\u066B') && !hasDecimal -> {
+                    sb.append('.')
+                    hasDecimal = true
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    fun parseAmount(input: String): BigDecimal? {
+        val sanitized = sanitizeAmountInput(input)
+        if (sanitized.isEmpty() || sanitized == ".") return null
+        return try {
+            val bd = BigDecimal(sanitized)
+            val asDouble = bd.toDouble()
+            if (asDouble.isNaN() || asDouble.isInfinite()) null else bd
+        } catch (_: NumberFormatException) {
+            null
+        }
+    }
+
+    fun formatEditableAmount(amount: Double): String {
+        if (amount.isNaN() || amount.isInfinite()) return ""
+        return formatEditableAmount(BigDecimal.valueOf(amount))
+    }
+
+    fun formatEditableAmount(amount: BigDecimal): String {
+        val stripped = amount.stripTrailingZeros()
+        return if (stripped.compareTo(BigDecimal.ZERO) == 0) "0" else stripped.toPlainString()
     }
 
     fun normalizePhoneNumber(rawPhone: String): String {
@@ -98,26 +151,19 @@ object Formatters {
         return cleaned
     }
 
-    fun calculateDueState(dueDate: Long?, isPaid: Boolean): Pair<DueState, Long?> {
+    fun calculateDueState(
+        dueDate: Long?,
+        isPaid: Boolean,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        today: LocalDate = LocalDate.now(zoneId)
+    ): Pair<DueState, Long?> {
         if (isPaid) return Pair(DueState.PAID, null)
         if (dueDate == null) return Pair(DueState.NO_DUE_DATE, null)
 
-        val todayCal = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        val dueCal = Calendar.getInstance().apply {
-            timeInMillis = dueDate
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-
-        val diffMillis = dueCal.timeInMillis - todayCal.timeInMillis
-        val diffDays = TimeUnit.MILLISECONDS.toDays(diffMillis)
+        val dueLocalDate = Instant.ofEpochMilli(dueDate)
+            .atZone(zoneId)
+            .toLocalDate()
+        val diffDays = ChronoUnit.DAYS.between(today, dueLocalDate)
 
         return when {
             diffDays < 0 -> Pair(DueState.OVERDUE, -diffDays)

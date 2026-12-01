@@ -130,11 +130,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 is UpdateStatus.Available -> {
                     val result = updateManager.downloadUpdate(currentStatus.info)
                     result.onSuccess { apkFile ->
-                        updateManager.installApk(apkFile)
+                        updateManager.installApk(
+                            apkFile,
+                            currentStatus.info.sha256 ?: currentStatus.info.asset.sha256
+                        )
                     }
                 }
                 is UpdateStatus.Downloaded -> {
-                    updateManager.installApk(currentStatus.apkFile)
+                    updateManager.installApk(
+                        currentStatus.apkFile,
+                        currentStatus.info.sha256 ?: currentStatus.info.asset.sha256
+                    )
                 }
                 else -> {
                     // No update available or already in progress
@@ -260,6 +266,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     var showRecordPaymentDialog = MutableStateFlow(false)
     var transactionForPayment = MutableStateFlow<TransactionWithRepayments?>(null)
+
+    private val _isSavingTransaction = MutableStateFlow(false)
+    val isSavingTransaction: StateFlow<Boolean> = _isSavingTransaction.asStateFlow()
+
+    private val _isSavingRepayment = MutableStateFlow(false)
+    val isSavingRepayment: StateFlow<Boolean> = _isSavingRepayment.asStateFlow()
 
     var showAuthDialog = MutableStateFlow(false)
     var showSettingsDialog = MutableStateFlow(false)
@@ -461,47 +473,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         currencyCode: String = "DZD"
     ) {
         if (checkGuestProtectedAction()) return
+        if (_isSavingTransaction.value) return
         val current = editingTransaction.value
         val userId = currentSession.value?.userId ?: return
+        _isSavingTransaction.value = true
         viewModelScope.launch {
-            if (current == null) {
-                val res = repository.addTransaction(
-                    userId = userId,
-                    personId = personId,
-                    personName = personName,
-                    type = type,
-                    amount = amount,
-                    transactionDate = date,
-                    dueDate = dueDate,
-                    reminderDaysBefore = reminderDays,
-                    note = note,
-                    currencyCode = currencyCode
-                )
-                if (res.isSuccess) {
-                    showAddTransactionDialog.value = false
-                    _snackbarEvent.emit(curStrings().snackbarTxRecorded)
+            try {
+                if (current == null) {
+                    val res = repository.addTransaction(
+                        userId = userId,
+                        personId = personId,
+                        personName = personName,
+                        type = type,
+                        amount = amount,
+                        transactionDate = date,
+                        dueDate = dueDate,
+                        reminderDaysBefore = reminderDays,
+                        note = note,
+                        currencyCode = currencyCode
+                    )
+                    if (res.isSuccess) {
+                        showAddTransactionDialog.value = false
+                        _snackbarEvent.emit(curStrings().snackbarTxRecorded)
+                    } else {
+                        _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+                    }
                 } else {
-                    _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+                    val updated = current.copy(
+                        personId = personId,
+                        type = type,
+                        amount = amount,
+                        transactionDate = date,
+                        dueDate = dueDate,
+                        reminderDaysBefore = reminderDays,
+                        note = note,
+                        currencyCode = currencyCode
+                    )
+                    val res = repository.updateTransaction(updated, personName, userId)
+                    if (res.isSuccess) {
+                        showAddTransactionDialog.value = false
+                        editingTransaction.value = null
+                        _snackbarEvent.emit(curStrings().snackbarTxUpdated)
+                    } else {
+                        _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+                    }
                 }
-            } else {
-                val updated = current.copy(
-                    personId = personId,
-                    type = type,
-                    amount = amount,
-                    transactionDate = date,
-                    dueDate = dueDate,
-                    reminderDaysBefore = reminderDays,
-                    note = note,
-                    currencyCode = currencyCode
-                )
-                val res = repository.updateTransaction(updated, personName, userId)
-                if (res.isSuccess) {
-                    showAddTransactionDialog.value = false
-                    editingTransaction.value = null
-                    _snackbarEvent.emit(curStrings().snackbarTxUpdated)
-                } else {
-                    _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
-                }
+            } finally {
+                _isSavingTransaction.value = false
             }
         }
     }
@@ -528,22 +546,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         currencyCode: String = "DZD"
     ) {
         if (checkGuestProtectedAction()) return
+        if (_isSavingRepayment.value) return
         val userId = currentSession.value?.userId ?: return
+        _isSavingRepayment.value = true
         viewModelScope.launch {
-            val res = repository.recordRepayment(
-                userId = userId,
-                transactionId = transactionId,
-                personId = personId,
-                amount = amount,
-                repaymentDate = date,
-                note = note
-            )
-            if (res.isSuccess) {
-                showRecordPaymentDialog.value = false
-                transactionForPayment.value = null
-                _snackbarEvent.emit("${curStrings().snackbarPaymentRecorded} (${Formatters.formatCurrency(amount, currencyCode, currentLanguage.value)})")
-            } else {
-                _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+            try {
+                val res = repository.recordRepayment(
+                    userId = userId,
+                    transactionId = transactionId,
+                    personId = personId,
+                    amount = amount,
+                    repaymentDate = date,
+                    note = note
+                )
+                if (res.isSuccess) {
+                    showRecordPaymentDialog.value = false
+                    transactionForPayment.value = null
+                    _snackbarEvent.emit("${curStrings().snackbarPaymentRecorded} (${Formatters.formatCurrency(amount, currencyCode, currentLanguage.value)})")
+                } else {
+                    _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+                }
+            } finally {
+                _isSavingRepayment.value = false
             }
         }
     }
@@ -826,6 +850,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.deleteAllUserData(uid)
         }
         if (res.isSuccess) {
+            appLockStore.clearAll()
+            appLockManager.unlock()
+            _appLockEnabled.value = false
+            refreshAppLockStatus()
             showSettingsDialog.value = false
             _selectedPersonId.value = null
             _snackbarEvent.emit(curStrings().successAccountDeleted)
@@ -838,6 +866,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.deleteAllUserData(uid)
         }
         if (res.isSuccess) {
+            appLockStore.clearAll()
+            appLockManager.unlock()
+            _appLockEnabled.value = false
+            refreshAppLockStatus()
             showSettingsDialog.value = false
             _selectedPersonId.value = null
             _snackbarEvent.emit(curStrings().successAccountDeleted)
@@ -846,7 +878,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signOut() {
-        android.util.Log.d("UnifiedFlowLog", "[MainViewModel.signOut] called")
+        if (com.duyuni.app.BuildConfig.DEBUG) {
+            android.util.Log.d("UnifiedFlowLog", "[MainViewModel.signOut] called")
+        }
         showSettingsDialog.value = false
         showAuthDialog.value = false
         _selectedPersonId.value = null
@@ -910,6 +944,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun disableAppLock() {
         appLockStore.disable()
+        appLockManager.unlock()
         _appLockEnabled.value = false
         refreshAppLockStatus()
     }

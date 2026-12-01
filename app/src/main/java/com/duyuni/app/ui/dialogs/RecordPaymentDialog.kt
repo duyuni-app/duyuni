@@ -29,6 +29,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,19 +46,31 @@ import com.duyuni.app.model.AppCurrency
 import com.duyuni.app.model.TransactionType
 import com.duyuni.app.model.TransactionWithRepayments
 import com.duyuni.app.util.AppLanguageManager
+import com.duyuni.app.util.AppPrivacyManager
 import com.duyuni.app.util.Formatters
 import com.duyuni.app.util.LocalStrings
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Calendar
 
 @Composable
 fun RecordPaymentDialog(
     transactionWithRepayments: TransactionWithRepayments,
     currencyCode: String,
+    isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onConfirmPayment: (amount: Double, date: Long, note: String) -> Unit
 ) {
     val context = LocalContext.current
     val strings = LocalStrings.current
+    val isBalancesHidden by AppPrivacyManager.isBalancesHidden.collectAsState()
+    var isClicked by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isSaving) {
+        if (!isSaving) {
+            isClicked = false
+        }
+    }
     val tx = transactionWithRepayments.transaction
     val remaining = transactionWithRepayments.remainingAmount
 
@@ -90,7 +104,7 @@ fun RecordPaymentDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving && !isClicked) onDismiss() },
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -139,7 +153,10 @@ fun RecordPaymentDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = Formatters.formatCurrency(tx.amount, currencyCode),
+                                text = Formatters.maskIfHidden(
+                                    Formatters.formatCurrency(tx.amount, currencyCode),
+                                    isBalancesHidden
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -154,7 +171,10 @@ fun RecordPaymentDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = Formatters.formatCurrency(transactionWithRepayments.totalRepaid, currencyCode),
+                                text = Formatters.maskIfHidden(
+                                    Formatters.formatCurrency(transactionWithRepayments.totalRepaid, currencyCode),
+                                    isBalancesHidden
+                                ),
                                 style = MaterialTheme.typography.bodySmall,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -170,7 +190,10 @@ fun RecordPaymentDialog(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = Formatters.formatCurrency(remaining, currencyCode),
+                                text = Formatters.maskIfHidden(
+                                    Formatters.formatCurrency(remaining, currencyCode),
+                                    isBalancesHidden
+                                ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.primary
@@ -186,10 +209,13 @@ fun RecordPaymentDialog(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val formattedFullRemaining = remember(remaining) {
+                        Formatters.formatEditableAmount(remaining)
+                    }
                     FilterChip(
-                        selected = amountText == remaining.toLong().toString() || amountText == remaining.toString(),
+                        selected = amountText == formattedFullRemaining,
                         onClick = {
-                            amountText = if (remaining % 1.0 == 0.0) remaining.toLong().toString() else remaining.toString()
+                            amountText = formattedFullRemaining
                             amountError = null
                         },
                         label = { Text(strings.fullPaymentSettledBadge) },
@@ -200,8 +226,11 @@ fun RecordPaymentDialog(
                     )
 
                     if (remaining > 100) {
-                        val half = remaining / 2.0
-                        val halfRounded = if (half % 1.0 == 0.0) half.toLong().toString() else "%.2f".format(half)
+                        val halfRounded = remember(remaining) {
+                            val halfBd = BigDecimal.valueOf(remaining)
+                                .divide(BigDecimal(2), 2, RoundingMode.HALF_UP)
+                            Formatters.formatEditableAmount(halfBd)
+                        }
                         FilterChip(
                             selected = amountText == halfRounded,
                             onClick = {
@@ -218,7 +247,7 @@ fun RecordPaymentDialog(
                 DuyuniTextField(
                     value = amountText,
                     onValueChange = {
-                        amountText = it.filter { char -> char.isDigit() || char == '.' }
+                        amountText = Formatters.sanitizeAmountInput(it)
                         amountError = null
                     },
                     label = { Text(paymentInputLabel) },
@@ -267,18 +296,26 @@ fun RecordPaymentDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val amountVal = amountText.toDoubleOrNull()
-                    if (amountVal == null || amountVal <= 0.0) {
+                    if (isSaving || isClicked) return@Button
+                    val amountBd = Formatters.parseAmount(amountText)
+                    if (amountBd == null || amountBd <= BigDecimal.ZERO) {
                         amountError = strings.validationPaymentAmountInvalid
                         return@Button
                     }
-                    if (amountVal > (remaining + 0.001)) {
+                    val maxAllowed = if (remaining.isFinite()) {
+                        BigDecimal.valueOf(remaining).add(BigDecimal("0.001"))
+                    } else {
+                        BigDecimal.ZERO
+                    }
+                    if (amountBd > maxAllowed) {
                         amountError = strings.validationPaymentExceedsRemaining
                         return@Button
                     }
 
-                    onConfirmPayment(amountVal, paymentDateMillis, noteText.trim())
+                    isClicked = true
+                    onConfirmPayment(amountBd.toDouble(), paymentDateMillis, noteText.trim())
                 },
+                enabled = !isSaving && !isClicked,
                 modifier = Modifier.testTag("confirm_repayment_button")
             ) {
                 Text(strings.confirmPayment)
@@ -287,6 +324,7 @@ fun RecordPaymentDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
+                enabled = !isSaving && !isClicked,
                 modifier = Modifier.testTag("cancel_repayment_button")
             ) {
                 Text(strings.cancel)

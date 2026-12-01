@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.duyuni.app.model.Person
 import com.duyuni.app.model.PersonWithBalance
+import com.duyuni.app.util.AppPrivacyManager
 import com.duyuni.app.util.LocalStrings
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -71,6 +73,7 @@ fun ArchivedCustomersScreen(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalStrings.current
+    val isBalancesHidden by AppPrivacyManager.isBalancesHidden.collectAsState()
     var personToRestore by remember { mutableStateOf<Person?>(null) }
     var personToPermanentlyDelete by remember { mutableStateOf<Person?>(null) }
 
@@ -248,6 +251,7 @@ fun ArchivedCustomersScreen(
                                             personWithBalance = pwb,
                                             isSelectionMode = false,
                                             isSelected = false,
+                                            isBalancesHidden = isBalancesHidden,
                                             onToggleSelect = {},
                                             onLongClick = {},
                                             onClick = {}

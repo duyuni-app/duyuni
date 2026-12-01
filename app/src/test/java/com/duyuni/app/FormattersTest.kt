@@ -1,0 +1,179 @@
+package com.duyuni.app
+
+import com.duyuni.app.model.DueState
+import com.duyuni.app.util.Formatters
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+import java.math.BigDecimal
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.util.Locale
+
+class FormattersTest {
+
+    @Test
+    fun sanitizeAndParse_commaDecimal_convertsToDotWithoutMultiplyingByTen() {
+        assertEquals("1.5", Formatters.sanitizeAmountInput("1,5"))
+        val parsed = Formatters.parseAmount("1,5")
+        assertNotNull(parsed)
+        assertEquals(0, BigDecimal("1.5").compareTo(parsed))
+    }
+
+    @Test
+    fun sanitizeAndParse_arabicAndPersianNumerals_parseAccurately() {
+        assertEquals("123", Formatters.sanitizeAmountInput("١٢٣"))
+        assertEquals("123.45", Formatters.sanitizeAmountInput("١٢٣٫٤٥"))
+        assertEquals("123.45", Formatters.sanitizeAmountInput("١٢٣,٤٥"))
+        assertEquals("908.5", Formatters.sanitizeAmountInput("۹۰۸.۵"))
+
+        assertEquals(0, BigDecimal("123").compareTo(Formatters.parseAmount("١٢٣")))
+        assertEquals(0, BigDecimal("123.45").compareTo(Formatters.parseAmount("١٢٣٫٤٥")))
+        assertEquals(0, BigDecimal("123.45").compareTo(Formatters.parseAmount("١٢٣,٤٥")))
+        assertEquals(0, BigDecimal("908.5").compareTo(Formatters.parseAmount("۹۰۸,۵")))
+    }
+
+    @Test
+    fun sanitizeAmountInput_enforcesSingleDecimalPointAndStripsNonNumeric() {
+        assertEquals("12.345", Formatters.sanitizeAmountInput("12.3.4,5"))
+        assertEquals("12.5", Formatters.sanitizeAmountInput("12.5,"))
+        assertEquals("500", Formatters.sanitizeAmountInput("-500abc"))
+        assertEquals("1234.56", Formatters.sanitizeAmountInput("1,234.56"))
+        assertEquals("1234.56", Formatters.sanitizeAmountInput("1.234,56"))
+        assertEquals("1234.56", Formatters.sanitizeAmountInput("١٬٢٣٤٫٥٦"))
+    }
+
+    @Test
+    fun parseAmount_rejectsBlankAndStandaloneDot() {
+        assertNull(Formatters.parseAmount(""))
+        assertNull(Formatters.parseAmount("   "))
+        assertNull(Formatters.parseAmount("."))
+        assertNull(Formatters.parseAmount(","))
+        assertNull(Formatters.parseAmount("abc"))
+    }
+
+    @Test
+    fun formatEditableAmount_largeNumbersNeverEmitScientificNotation() {
+        val largeDecimal = 12345678.5
+        val formattedLargeDecimal = Formatters.formatEditableAmount(largeDecimal)
+        assertEquals("12345678.5", formattedLargeDecimal)
+        assertFalse(formattedLargeDecimal.contains('E', ignoreCase = true))
+
+        val tenMillion = 10_000_000.0
+        val formattedTenMillion = Formatters.formatEditableAmount(tenMillion)
+        assertEquals("10000000", formattedTenMillion)
+        assertFalse(formattedTenMillion.contains('E', ignoreCase = true))
+
+        val hundredMillion = 100_000_000.25
+        val formattedHundredMillion = Formatters.formatEditableAmount(hundredMillion)
+        assertEquals("100000000.25", formattedHundredMillion)
+        assertFalse(formattedHundredMillion.contains('E', ignoreCase = true))
+    }
+
+    @Test
+    fun formatEditableAmount_handlesZeroDecimalsAndNonFiniteValues() {
+        assertEquals("0", Formatters.formatEditableAmount(0.0))
+        assertEquals("0", Formatters.formatEditableAmount(BigDecimal("0.00")))
+        assertEquals("150", Formatters.formatEditableAmount(150.0))
+        assertEquals("75.25", Formatters.formatEditableAmount(75.25))
+        assertEquals("", Formatters.formatEditableAmount(Double.NaN))
+        assertEquals("", Formatters.formatEditableAmount(Double.POSITIVE_INFINITY))
+    }
+
+    @Test
+    fun formatEditableAmount_isLocaleIndependentUnderFrenchAndArabicLocales() {
+        val originalLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.FRANCE)
+            assertEquals("12345678.5", Formatters.formatEditableAmount(12345678.5))
+            assertEquals("50.25", Formatters.formatEditableAmount(BigDecimal("50.25")))
+
+            Locale.setDefault(Locale("ar"))
+            assertEquals("12345678.5", Formatters.formatEditableAmount(12345678.5))
+            assertEquals("50.25", Formatters.formatEditableAmount(BigDecimal("50.25")))
+        } finally {
+            Locale.setDefault(originalLocale)
+        }
+    }
+
+    @Test
+    fun calculateDueState_europeParisSpringForwardDst_isNeverOffByOneDay() {
+        val parisZone = ZoneId.of("Europe/Paris")
+        // Spring-forward in France occurs on 2026-03-29 (a 23-hour day)
+        val dayBeforeDst = LocalDate.of(2026, 3, 28)
+        val dstDay = LocalDate.of(2026, 3, 29)
+        val afterDst = LocalDate.of(2026, 3, 31)
+
+        val dstDayDueMillis = ZonedDateTime.of(2026, 3, 29, 0, 30, 0, 0, parisZone)
+            .toInstant()
+            .toEpochMilli()
+        val beforeDstDueMillis = ZonedDateTime.of(2026, 3, 28, 23, 30, 0, 0, parisZone)
+            .toInstant()
+            .toEpochMilli()
+        val afterDstDueMillis = ZonedDateTime.of(2026, 3, 31, 14, 0, 0, 0, parisZone)
+            .toInstant()
+            .toEpochMilli()
+
+        // 2026-03-28 -> 2026-03-29 across spring-forward (23h elapsed) must be UPCOMING 1 day, NOT 0 days
+        assertEquals(
+            Pair(DueState.UPCOMING, 1L),
+            Formatters.calculateDueState(dstDayDueMillis, isPaid = false, zoneId = parisZone, today = dayBeforeDst)
+        )
+
+        // 2026-03-29 -> 2026-03-28 overdue across spring-forward must be OVERDUE 1 day, NOT 0 days
+        assertEquals(
+            Pair(DueState.OVERDUE, 1L),
+            Formatters.calculateDueState(beforeDstDueMillis, isPaid = false, zoneId = parisZone, today = dstDay)
+        )
+
+        // Multi-day span across spring-forward (28th -> 31st) must be 3 days, not 2
+        assertEquals(
+            Pair(DueState.UPCOMING, 3L),
+            Formatters.calculateDueState(afterDstDueMillis, isPaid = false, zoneId = parisZone, today = dayBeforeDst)
+        )
+        assertEquals(
+            Pair(DueState.DUE_TODAY, 0L),
+            Formatters.calculateDueState(afterDstDueMillis, isPaid = false, zoneId = parisZone, today = afterDst)
+        )
+    }
+
+    @Test
+    fun calculateDueState_europeParisFallBackDst_calculatesExactCalendarDays() {
+        val parisZone = ZoneId.of("Europe/Paris")
+        // Fall-back in France occurs on 2026-10-25 (a 25-hour day)
+        val dayBeforeFallBack = LocalDate.of(2026, 10, 24)
+        val fallBackDay = LocalDate.of(2026, 10, 25)
+        val nextDay = LocalDate.of(2026, 10, 26)
+
+        val fallBackMillis = ZonedDateTime.of(2026, 10, 25, 23, 0, 0, 0, parisZone)
+            .toInstant()
+            .toEpochMilli()
+        val nextDayMillis = ZonedDateTime.of(2026, 10, 26, 1, 0, 0, 0, parisZone)
+            .toInstant()
+            .toEpochMilli()
+
+        assertEquals(
+            Pair(DueState.UPCOMING, 1L),
+            Formatters.calculateDueState(fallBackMillis, isPaid = false, zoneId = parisZone, today = dayBeforeFallBack)
+        )
+        assertEquals(
+            Pair(DueState.UPCOMING, 1L),
+            Formatters.calculateDueState(nextDayMillis, isPaid = false, zoneId = parisZone, today = fallBackDay)
+        )
+        assertEquals(
+            Pair(DueState.OVERDUE, 1L),
+            Formatters.calculateDueState(fallBackMillis, isPaid = false, zoneId = parisZone, today = nextDay)
+        )
+        assertEquals(
+            Pair(DueState.PAID, null),
+            Formatters.calculateDueState(fallBackMillis, isPaid = true, zoneId = parisZone, today = nextDay)
+        )
+        assertEquals(
+            Pair(DueState.NO_DUE_DATE, null),
+            Formatters.calculateDueState(null, isPaid = false, zoneId = parisZone, today = nextDay)
+        )
+    }
+}

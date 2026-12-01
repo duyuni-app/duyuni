@@ -14,6 +14,7 @@ import com.duyuni.app.model.TransactionType
 import com.duyuni.app.model.TransactionWithRepayments
 import com.duyuni.app.notifications.ReminderScheduler
 import com.duyuni.app.util.Formatters
+import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -21,6 +22,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class DebtRepository(
     private val context: Context,
@@ -31,6 +34,7 @@ class DebtRepository(
     private val txDao = appDb.transactionDao()
     private val repaymentDao = appDb.repaymentDao()
     private val scope = CoroutineScope(Dispatchers.IO)
+    private val writeMutex = Mutex()
 
     fun getPeopleWithBalances(userId: String): Flow<List<PersonWithBalance>> {
         return combine(
@@ -351,12 +355,12 @@ class DebtRepository(
         reminderDaysBefore: Int?,
         note: String,
         currencyCode: String = "DZD"
-    ): Result<DebtTransaction> {
+    ): Result<DebtTransaction> = writeMutex.withLock {
         if (amount <= 0) {
-            return Result.failure(IllegalArgumentException("Amount must be greater than zero."))
+            return@withLock Result.failure(IllegalArgumentException("Amount must be greater than zero."))
         }
         if (personId.isBlank()) {
-            return Result.failure(IllegalArgumentException("Please select a person."))
+            return@withLock Result.failure(IllegalArgumentException("Please select a person."))
         }
 
         val tx = DebtTransaction(
@@ -371,35 +375,65 @@ class DebtRepository(
             status = DebtStatus.ACTIVE,
             currencyCode = currencyCode
         )
-        txDao.insertTransaction(tx)
+        appDb.withTransaction {
+            txDao.insertTransaction(tx)
+        }
 
         if (dueDate != null && reminderDaysBefore != null) {
             ReminderScheduler.scheduleReminder(context, tx, personName)
         }
 
         triggerSync(userId)
-        return Result.success(tx)
+        Result.success(tx)
     }
 
     suspend fun updateTransaction(
         transaction: DebtTransaction,
         personName: String,
         userId: String
-    ): Result<Unit> {
+    ): Result<Unit> = writeMutex.withLock {
         if (transaction.amount <= 0) {
-            return Result.failure(IllegalArgumentException("Amount must be greater than zero."))
+            return@withLock Result.failure(IllegalArgumentException("Amount must be greater than zero."))
         }
-        val updated = transaction.copy(updatedAt = System.currentTimeMillis())
-        txDao.updateTransaction(updated)
 
-        if (updated.dueDate != null && updated.reminderDaysBefore != null) {
+        val txResult = appDb.withTransaction {
+            val existingRepayments = repaymentDao.getRepaymentsListDirect(userId)
+                .filter { it.transactionId == transaction.id }
+            val alreadyRepaid = existingRepayments.sumOf { it.amount }
+
+            if (transaction.amount + 0.0001 < alreadyRepaid) {
+                return@withTransaction Result.failure<DebtTransaction>(
+                    IllegalArgumentException("Amount cannot be less than already repaid amount.")
+                )
+            }
+
+            val remaining = transaction.amount - alreadyRepaid
+            val newStatus = when {
+                remaining <= 0.0001 -> DebtStatus.PAID
+                alreadyRepaid > 0.0 -> DebtStatus.PARTIALLY_PAID
+                else -> DebtStatus.ACTIVE
+            }
+
+            val updated = transaction.copy(
+                status = newStatus,
+                updatedAt = System.currentTimeMillis()
+            )
+            txDao.updateTransaction(updated)
+            Result.success(updated)
+        }
+
+        val updated = txResult.getOrElse { error ->
+            return@withLock Result.failure(error)
+        }
+
+        if (updated.status != DebtStatus.PAID && updated.dueDate != null && updated.reminderDaysBefore != null) {
             ReminderScheduler.scheduleReminder(context, updated, personName)
         } else {
             ReminderScheduler.cancelReminder(context, updated.id)
         }
 
         triggerSync(userId)
-        return Result.success(Unit)
+        Result.success(Unit)
     }
 
     suspend fun deleteTransaction(transactionId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -426,51 +460,63 @@ class DebtRepository(
         amount: Double,
         repaymentDate: Long,
         note: String
-    ): Result<Repayment> {
+    ): Result<Repayment> = writeMutex.withLock {
         if (amount <= 0) {
-            return Result.failure(IllegalArgumentException("Repayment amount must be greater than zero."))
+            return@withLock Result.failure(IllegalArgumentException("Repayment amount must be greater than zero."))
         }
 
-        val txList = txDao.getTransactionsListDirect(userId)
-        val tx = txList.find { it.id == transactionId }
-            ?: return Result.failure(IllegalArgumentException("Transaction not found."))
+        val txResult = appDb.withTransaction {
+            val txList = txDao.getTransactionsListDirect(userId)
+            val tx = txList.find { it.id == transactionId }
+                ?: return@withTransaction Result.failure<Pair<Repayment, Boolean>>(
+                    IllegalArgumentException("Transaction not found.")
+                )
 
-        val existingRepayments = repaymentDao.getRepaymentsListDirect(userId).filter { it.transactionId == transactionId }
-        val alreadyRepaid = existingRepayments.sumOf { it.amount }
-        val remaining = tx.amount - alreadyRepaid
+            val existingRepayments = repaymentDao.getRepaymentsListDirect(userId)
+                .filter { it.transactionId == transactionId }
+            val alreadyRepaid = existingRepayments.sumOf { it.amount }
+            val remaining = tx.amount - alreadyRepaid
 
-        if (amount > (remaining + 0.001)) {
-            return Result.failure(
-                IllegalArgumentException("Repayment amount cannot exceed remaining balance of ${Formatters.formatCurrency(remaining, tx.currencyCode)}.")
+            if (amount > (remaining + 0.001)) {
+                return@withTransaction Result.failure<Pair<Repayment, Boolean>>(
+                    IllegalArgumentException("Repayment amount cannot exceed remaining balance of ${Formatters.formatCurrency(remaining, tx.currencyCode)}.")
+                )
+            }
+
+            val repayment = Repayment(
+                userId = userId,
+                transactionId = transactionId,
+                personId = personId,
+                amount = amount,
+                repaymentDate = repaymentDate,
+                note = note.trim()
             )
+            repaymentDao.insertRepayment(repayment)
+
+            val newTotalRepaid = alreadyRepaid + amount
+            val isPaid = (tx.amount - newTotalRepaid) <= 0.0001
+            val newStatus = if (isPaid) DebtStatus.PAID else DebtStatus.PARTIALLY_PAID
+
+            val updatedTx = tx.copy(
+                status = newStatus,
+                updatedAt = System.currentTimeMillis()
+            )
+            txDao.updateTransaction(updatedTx)
+
+            Result.success(repayment to isPaid)
         }
 
-        val repayment = Repayment(
-            userId = userId,
-            transactionId = transactionId,
-            personId = personId,
-            amount = amount,
-            repaymentDate = repaymentDate,
-            note = note.trim()
-        )
-        repaymentDao.insertRepayment(repayment)
+        val outcome = txResult.getOrElse { error ->
+            return@withLock Result.failure(error)
+        }
 
-        val newTotalRepaid = alreadyRepaid + amount
-        val isPaid = (tx.amount - newTotalRepaid) <= 0.0001
-        val newStatus = if (isPaid) DebtStatus.PAID else DebtStatus.PARTIALLY_PAID
-
-        val updatedTx = tx.copy(
-            status = newStatus,
-            updatedAt = System.currentTimeMillis()
-        )
-        txDao.updateTransaction(updatedTx)
-
+        val (repayment, isPaid) = outcome
         if (isPaid) {
-            ReminderScheduler.cancelReminder(context, tx.id)
+            ReminderScheduler.cancelReminder(context, transactionId)
         }
 
         triggerSync(userId)
-        return Result.success(repayment)
+        Result.success(repayment)
     }
 
     suspend fun deleteAllUserData(userId: String) {

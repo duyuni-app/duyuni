@@ -61,6 +61,9 @@ class AccountDeletionTest {
             isEmailVerified = true
         )
         authManager.setSessionForTesting(testSession)
+        authManager.testFirebaseOps = object : AuthManager.FirebaseEmailTestOps {
+            override fun getCurrentEmail(): String = "test@example.com"
+        }
 
         // Inject Firestore deleter that fails with a network exception
         authManager.firestoreDeleter = { uid ->
@@ -172,8 +175,8 @@ class AccountDeletionTest {
      * Requirement 9.c: Successful deletion proceeds in the strictly safe sequence:
      * 1. Re-authenticate
      * 2. Delete Firestore remote user data
-     * 3. Delete local Room user data
-     * 4. Delete Firebase Auth user account
+     * 3. Delete Firebase Auth user account
+     * 4. Delete local Room user data
      * 5. Clear local session
      */
     @Test
@@ -186,6 +189,9 @@ class AccountDeletionTest {
             isEmailVerified = true
         )
         authManager.setSessionForTesting(testSession)
+        authManager.testFirebaseOps = object : AuthManager.FirebaseEmailTestOps {
+            override fun getCurrentEmail(): String = "success@example.com"
+        }
 
         val executionOrder = mutableListOf<String>()
 
@@ -206,14 +212,56 @@ class AccountDeletionTest {
         }
 
         assertTrue("Deletion must succeed when all steps succeed", result.isSuccess)
+        assertTrue("Firebase Auth deletion must be invoked", authDeleted)
 
-        // Verify order: Firestore -> Local Room -> Clear session
-        assertEquals("firestore_deleted:user_success_456", executionOrder[0])
-        assertEquals("local_room_deleted:user_success_456", executionOrder[1])
+        // Verify order: Firestore -> Firebase Auth -> Local Room -> Clear session
+        assertEquals(
+            listOf(
+                "firestore_deleted:user_success_456",
+                "auth_deleted",
+                "local_room_deleted:user_success_456"
+            ),
+            executionOrder
+        )
 
         // Verify session is cleared after complete success
         assertNull("Session must be null after successful account deletion", authManager.currentSession.value)
         assertTrue("Auth state must be Unauthenticated", authManager.authState.value is AuthState.Unauthenticated)
+    }
+
+    /**
+     * If Firebase Auth deletion fails during password account deletion,
+     * local Room data must NOT be wiped and the user session must remain intact.
+     */
+    @Test
+    fun testAuthDeletionFailurePreservesLocalRoomDataAndSessionForPasswordUser() = runBlocking {
+        val testSession = UserSession(
+            userId = "user_auth_fail_101",
+            email = "authfail@example.com",
+            displayName = "مستخدم فشل الحذف",
+            isLocalOnly = false,
+            isEmailVerified = true
+        )
+        authManager.setSessionForTesting(testSession)
+        authManager.testFirebaseOps = object : AuthManager.FirebaseEmailTestOps {
+            override fun getCurrentEmail(): String = "authfail@example.com"
+        }
+
+        authManager.firestoreDeleter = { Result.success(Unit) }
+        authManager.authUserDeleter = {
+            Result.failure(IllegalStateException("FirebaseAuthRecentLoginRequiredException"))
+        }
+
+        var localRoomCleaned = false
+        val result = authManager.deleteAccountWithPassword("valid_password") {
+            localRoomCleaned = true
+        }
+
+        assertTrue("Deletion must fail when Firebase Auth deletion fails", result.isFailure)
+        assertFalse("Local Room data must NOT be wiped if Auth deletion fails", localRoomCleaned)
+        assertNotNull("Session must remain intact after Auth deletion failure", authManager.currentSession.value)
+        assertEquals("user_auth_fail_101", authManager.currentSession.value?.userId)
+        assertTrue("Auth state must remain Authenticated", authManager.authState.value is AuthState.Authenticated)
     }
 
     /**
@@ -249,7 +297,7 @@ class AccountDeletionTest {
     /**
      * Requirement 9.C.1: Google-authenticated user:
      * - Uses Google re-authentication (not password).
-     * - Successful Google re-auth proceeds through Firestore -> Room -> Auth -> Session.
+     * - Successful Google re-auth proceeds through Firestore -> Auth -> Room -> Session.
      */
     @Test
     fun testGoogleAuthenticatedUserUsesGoogleReauth() = runBlocking {
@@ -263,29 +311,76 @@ class AccountDeletionTest {
         authManager.setSessionForTesting(googleSession)
         authManager.isGoogleUserOverride = true
 
+        val executionOrder = mutableListOf<String>()
+
         var googleReauthCalled = false
         authManager.googleReauthenticator = { user, ctx ->
             googleReauthCalled = true
+            executionOrder.add("google_reauth")
             Result.success(Unit)
         }
 
         var firestoreCalled = false
         authManager.firestoreDeleter = { uid ->
             firestoreCalled = true
+            executionOrder.add("firestore_deleted")
+            Result.success(Unit)
+        }
+        authManager.authUserDeleter = {
+            executionOrder.add("auth_deleted")
             Result.success(Unit)
         }
 
         var roomCleaned = false
         val result = authManager.deleteAccountWithGoogle(context) { uid ->
             roomCleaned = true
+            executionOrder.add("local_room_deleted")
         }
 
         assertTrue("Google account deletion must succeed when all steps succeed", result.isSuccess)
         assertTrue("Google re-authentication must be invoked", googleReauthCalled)
         assertTrue("Firestore deletion must be invoked after Google re-auth", firestoreCalled)
         assertTrue("Local Room cleanup must be invoked", roomCleaned)
+        assertEquals(
+            listOf("google_reauth", "firestore_deleted", "auth_deleted", "local_room_deleted"),
+            executionOrder
+        )
         assertNull("Session must be cleared after successful deletion", authManager.currentSession.value)
         assertTrue("Auth state must be Unauthenticated", authManager.authState.value is AuthState.Unauthenticated)
+    }
+
+    /**
+     * If Firebase Auth deletion fails during Google account deletion,
+     * local Room data must NOT be wiped and the session must remain intact.
+     */
+    @Test
+    fun testAuthDeletionFailurePreservesLocalRoomDataAndSessionForGoogleUser() = runBlocking {
+        val googleSession = UserSession(
+            userId = "google_user_auth_fail_202",
+            email = "authfail_google@gmail.com",
+            displayName = "مستخدم جوجل",
+            isLocalOnly = false,
+            isEmailVerified = true
+        )
+        authManager.setSessionForTesting(googleSession)
+        authManager.isGoogleUserOverride = true
+
+        authManager.googleReauthenticator = { _, _ -> Result.success(Unit) }
+        authManager.firestoreDeleter = { Result.success(Unit) }
+        authManager.authUserDeleter = {
+            Result.failure(IllegalStateException("Auth deletion rejected"))
+        }
+
+        var localRoomCleaned = false
+        val result = authManager.deleteAccountWithGoogle(context) {
+            localRoomCleaned = true
+        }
+
+        assertTrue("Google deletion must fail when Firebase Auth deletion fails", result.isFailure)
+        assertFalse("Local Room data must NOT be wiped if Auth deletion fails", localRoomCleaned)
+        assertNotNull("Session must remain intact after Auth deletion failure", authManager.currentSession.value)
+        assertEquals("google_user_auth_fail_202", authManager.currentSession.value?.userId)
+        assertTrue("Auth state must remain Authenticated", authManager.authState.value is AuthState.Authenticated)
     }
 
     /**

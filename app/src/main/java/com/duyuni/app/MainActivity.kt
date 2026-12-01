@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -90,7 +91,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        android.util.Log.d("UnifiedFlowLog", "[MainActivity.onCreate] savedInstanceStateExists=${savedInstanceState != null}")
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (BuildConfig.DEBUG) {
+            android.util.Log.d("UnifiedFlowLog", "[MainActivity.onCreate] savedInstanceStateExists=${savedInstanceState != null}")
+        }
         com.duyuni.app.util.AppThemeManager.init(this)
         enableEdgeToEdge()
         setContent {
@@ -102,7 +106,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        android.util.Log.d("UnifiedFlowLog", "[MainActivity.onStart]")
+        if (BuildConfig.DEBUG) {
+            android.util.Log.d("UnifiedFlowLog", "[MainActivity.onStart]")
+        }
         val session = (application as DainApplication).authManager.currentSession.value
         val isGuest = session?.userId == "guest" || session?.isLocalOnly == true
         (application as DainApplication).appLockManager.onAppForegrounded(isGuest)
@@ -110,23 +116,37 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        android.util.Log.d("UnifiedFlowLog", "[MainActivity.onResume]")
+        if (BuildConfig.DEBUG) {
+            android.util.Log.d("UnifiedFlowLog", "[MainActivity.onResume]")
+        }
     }
 
     override fun onPause() {
         super.onPause()
-        android.util.Log.d("UnifiedFlowLog", "[MainActivity.onPause]")
+        if (BuildConfig.DEBUG) {
+            android.util.Log.d("UnifiedFlowLog", "[MainActivity.onPause]")
+        }
     }
 
     override fun onStop() {
         super.onStop()
-        android.util.Log.d("UnifiedFlowLog", "[MainActivity.onStop]")
+        if (BuildConfig.DEBUG) {
+            android.util.Log.d("UnifiedFlowLog", "[MainActivity.onStop]")
+        }
         (application as DainApplication).appLockManager.onAppBackgrounded()
     }
 
     override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            val app = application as DainApplication
+            if (app.appLockStore.isEnabled()) {
+                app.appLockManager.lockNow()
+            }
+        }
         super.onDestroy()
-        android.util.Log.d("UnifiedFlowLog", "[MainActivity.onDestroy] isFinishing=$isFinishing")
+        if (BuildConfig.DEBUG) {
+            android.util.Log.d("UnifiedFlowLog", "[MainActivity.onDestroy] isFinishing=$isFinishing")
+        }
     }
 }
 
@@ -149,9 +169,11 @@ fun DainApp(viewModel: MainViewModel = viewModel()) {
     val preselectedPersonId by viewModel.preselectedPersonId.collectAsState()
     val preselectedTxType by viewModel.preselectedTransactionType.collectAsState()
     val editingTx by viewModel.editingTransaction.collectAsState()
+    val isSavingTransaction by viewModel.isSavingTransaction.collectAsState()
 
     val showRecordPayment by viewModel.showRecordPaymentDialog.collectAsState()
     val txForPayment by viewModel.transactionForPayment.collectAsState()
+    val isSavingRepayment by viewModel.isSavingRepayment.collectAsState()
 
     val showAuth by viewModel.showAuthDialog.collectAsState()
     val showSettings by viewModel.showSettingsDialog.collectAsState()
@@ -236,26 +258,37 @@ fun DainApp(viewModel: MainViewModel = viewModel()) {
         }
 
         if (!hasEnteredApp) {
-            android.util.Log.d("UnifiedFlowLog", "[DainApp.Render] Showing WelcomeScreen (hasEnteredApp=false)")
+            if (BuildConfig.DEBUG) {
+                android.util.Log.d("UnifiedFlowLog", "[DainApp.Render] Showing WelcomeScreen (hasEnteredApp=false)")
+            }
             WelcomeScreen(
                 onEnterApp = {
-                    android.util.Log.d("UnifiedFlowLog", "[DainApp.WelcomeScreen] onEnterApp clicked")
+                    if (BuildConfig.DEBUG) {
+                        android.util.Log.d("UnifiedFlowLog", "[DainApp.WelcomeScreen] onEnterApp clicked")
+                    }
                     hasEnteredApp = true
                 }
             )
         } else {
             when (val state = authState) {
                 is AuthState.Loading -> {
-                    android.util.Log.d("UnifiedFlowLog", "[DainApp.Render] Showing AuthLoadingScreen")
+                    if (BuildConfig.DEBUG) {
+                        android.util.Log.d("UnifiedFlowLog", "[DainApp.Render] Showing AuthLoadingScreen")
+                    }
                     AuthLoadingScreen()
                 }
                 is AuthState.Unauthenticated -> {
                     val app = LocalContext.current.applicationContext as DainApplication
                     val authManager = app.authManager
                     val fbUser = authManager.getFirebaseCurrentUserForLogging()
-                    android.util.Log.d("UnifiedFlowLog", "LOGIN_SCREEN_REASON: AuthState.Unauthenticated (reason=${authManager.lastAuthStateChangeReason}, pendingEmail=${authManager.getPendingEmail()}, isPendingUnified=${authManager.isPendingUnifiedAccountChange()})")
-                    android.util.Log.d("UnifiedFlowLog", "FIREBASE_CURRENT_USER_AT_LOGIN: exists=${fbUser != null}, uid=${fbUser?.uid}, email=${fbUser?.email}, isVerified=${fbUser?.isEmailVerified}")
-                    android.util.Log.d("UnifiedFlowLog", "AUTH_STATE_AT_LOGIN: AuthState.Unauthenticated")
+                    if (BuildConfig.DEBUG) {
+                        val maskedPending = com.duyuni.app.data.AuthManager.maskEmail(authManager.getPendingEmail())
+                        val maskedUid = com.duyuni.app.data.AuthManager.maskUid(fbUser?.uid)
+                        val maskedEmail = com.duyuni.app.data.AuthManager.maskEmail(fbUser?.email)
+                        android.util.Log.d("UnifiedFlowLog", "LOGIN_SCREEN_REASON: AuthState.Unauthenticated (reason=${authManager.lastAuthStateChangeReason}, pendingEmail=$maskedPending, isPendingUnified=${authManager.isPendingUnifiedAccountChange()})")
+                        android.util.Log.d("UnifiedFlowLog", "FIREBASE_CURRENT_USER_AT_LOGIN: exists=${fbUser != null}, uid=$maskedUid, email=$maskedEmail, isVerified=${fbUser?.isEmailVerified}")
+                        android.util.Log.d("UnifiedFlowLog", "AUTH_STATE_AT_LOGIN: AuthState.Unauthenticated")
+                    }
 
                     val pendingNewEmail = viewModel.getPendingUnifiedEmail() ?: ""
                     if (isPendingUnified && showUnifiedLoginPrompt) {
@@ -466,6 +499,7 @@ fun DainApp(viewModel: MainViewModel = viewModel()) {
                                 peopleList = people,
                                 preselectedPersonId = preselectedPersonId,
                                 defaultType = preselectedTxType,
+                                isSaving = isSavingTransaction,
                                 onDismiss = { viewModel.showAddTransactionDialog.value = false },
                                 onSave = { personId, personName, type, amount, date, dueDate, reminderDays, note, currencyCode ->
                                     viewModel.saveTransaction(
@@ -492,6 +526,7 @@ fun DainApp(viewModel: MainViewModel = viewModel()) {
                             RecordPaymentDialog(
                                 transactionWithRepayments = txForPayment!!,
                                 currencyCode = txForPayment!!.transaction.currencyCode,
+                                isSaving = isSavingRepayment,
                                 onDismiss = {
                                     viewModel.showRecordPaymentDialog.value = false
                                     viewModel.transactionForPayment.value = null
