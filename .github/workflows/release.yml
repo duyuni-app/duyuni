@@ -1,7 +1,6 @@
 name: Release APK
 
 on:
-  workflow_dispatch:
   push:
     branches: [ main ]
 
@@ -31,8 +30,24 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Cache Robolectric SDK
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-sdk34-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/src/test/resources/robolectric.properties') }}
+
       - name: Run Unit Tests
-        run: gradle :app:testDebugUnitTest
+        run: gradle :app:testDebugUnitTest --stacktrace
+
+      - name: Print Unit Test Failures
+        if: failure()
+        run: |
+          for f in app/build/test-results/testDebugUnitTest/TEST-*.xml; do
+            if grep -qE '<failure|<error' "$f"; then
+              echo "=== $f ==="
+              cat "$f"
+            fi
+          done
 
       - name: Decode Keystore
         env:
@@ -58,8 +73,8 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0-build-${{ github.run_number }}
-          name: Duyuni v2.0 Build ${{ github.run_number }}
+          tag_name: v1.4-build-${{ github.run_number }}
+          name: Duyuni v1.4 Build ${{ github.run_number }}
           files: app/build/outputs/apk/release/app-release.apk
 
       - name: Clean up signing secrets

@@ -1,6 +1,7 @@
 package com.duyuni.app
 
 import com.duyuni.app.model.DueState
+import com.duyuni.app.util.AmountInput
 import com.duyuni.app.util.Formatters
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +9,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -174,6 +176,62 @@ class FormattersTest {
         assertEquals(
             Pair(DueState.NO_DUE_DATE, null),
             Formatters.calculateDueState(null, isPaid = false, zoneId = parisZone, today = nextDay)
+        )
+    }
+
+    private fun typeSequentially(input: String): String =
+        input.fold("") { current, ch -> AmountInput.filter(current, current + ch) }
+
+    @Test
+    fun amountInput_typingThreeDecimalsCapsAtTwoDecimalsWithout1000xBug() {
+        assertEquals("0.50", typeSequentially("0.500"))
+        assertEquals("0.50", AmountInput.filter("0.50", "0.500"))
+        assertNull(AmountInput.normalize("0.500"))
+        assertNull(AmountInput.parse("0.500"))
+
+        val parsed = AmountInput.parse(typeSequentially("0.500"))
+        assertNotNull(parsed)
+        assertEquals(0, BigDecimal("0.50").compareTo(parsed))
+    }
+
+    @Test
+    fun amountInput_typingCommaDecimalThreeDecimalsCapsAtTwoDecimals() {
+        assertEquals("1.50", typeSequentially("1,500"))
+        assertEquals("1.50", AmountInput.normalize("1,50"))
+        assertEquals(0, BigDecimal("1.50").compareTo(AmountInput.parse("1,50")))
+        assertNull(AmountInput.normalize("1,500"))
+    }
+
+    @Test
+    fun amountInput_rejectsNegativeAndScientificNotationAndMultipleSeparators() {
+        assertNull(AmountInput.normalize("-5"))
+        assertNull(AmountInput.parse("-5"))
+        assertEquals("10", AmountInput.filter("10", "-5"))
+
+        assertNull(AmountInput.normalize("1e5"))
+        assertNull(AmountInput.parse("1e5"))
+        assertEquals("1", AmountInput.filter("1", "1e5"))
+
+        assertNull(AmountInput.normalize("12.3.4"))
+        assertNull(AmountInput.normalize("1.2,3"))
+        assertNull(AmountInput.parse(""))
+        assertNull(AmountInput.parse("."))
+    }
+
+    @Test
+    fun amountInput_supportsArabicNumeralsSeparatorsAndDigitLimits() {
+        assertEquals("123.45", AmountInput.normalize("١٢٣٫٤٥"))
+        assertEquals("908.5", AmountInput.normalize("۹۰۸,۵"))
+        assertEquals("1234.56", AmountInput.normalize("١٬٢٣٤٫٥٦"))
+        assertEquals("1234.50", AmountInput.normalize("1 234.50"))
+
+        val twelveDigits = "123456789012"
+        assertEquals(twelveDigits, AmountInput.normalize(twelveDigits))
+        assertNull(AmountInput.normalize("1234567890123"))
+
+        assertEquals(
+            "12.35",
+            12.345.toBigDecimal().setScale(2, RoundingMode.HALF_UP).toPlainString()
         )
     }
 }

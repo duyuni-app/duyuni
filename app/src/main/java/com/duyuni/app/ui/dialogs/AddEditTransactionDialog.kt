@@ -76,10 +76,12 @@ import com.duyuni.app.model.PersonWithBalance
 import com.duyuni.app.model.TransactionType
 import com.duyuni.app.ui.theme.DebtOwedToYouColor
 import com.duyuni.app.ui.theme.DebtYouOweColor
+import com.duyuni.app.util.AmountInput
 import com.duyuni.app.util.AppLanguageManager
 import com.duyuni.app.util.Formatters
 import com.duyuni.app.util.LocalStrings
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Calendar
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -183,8 +185,8 @@ fun AddEditTransactionDialog(
 
     var amountText by remember {
         mutableStateOf(
-            if (transactionToEdit != null) {
-                Formatters.formatEditableAmount(transactionToEdit.amount)
+            if (transactionToEdit != null && transactionToEdit.amount.isFinite()) {
+                transactionToEdit.amount.toBigDecimal().setScale(2, RoundingMode.HALF_UP).toPlainString()
             } else ""
         )
     }
@@ -468,7 +470,7 @@ fun AddEditTransactionDialog(
                 DuyuniTextField(
                     value = amountText,
                     onValueChange = {
-                        amountText = Formatters.sanitizeAmountInput(it)
+                        amountText = AmountInput.filter(amountText, it)
                         amountError = null
                     },
                     label = { Text(amountInputLabel) },
@@ -620,7 +622,7 @@ fun AddEditTransactionDialog(
                         amountError = strings.validationPersonRequired
                         return@Button
                     }
-                    val amountBd = Formatters.parseAmount(amountText)
+                    val amountBd = AmountInput.parse(amountText)
                     if (amountBd == null || amountBd <= BigDecimal.ZERO) {
                         amountError = strings.validationAmountRequired
                         return@Button

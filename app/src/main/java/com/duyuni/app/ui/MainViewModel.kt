@@ -2,6 +2,7 @@ package com.duyuni.app.ui
 
 import android.app.Application
 import android.content.Context
+import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.duyuni.app.DainApplication
@@ -128,7 +129,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             result.onFailure { error ->
                 val detail = resolveUpdateErrorDetail(error)
                 android.util.Log.e("MainViewModel", "Manual update check failed: $detail", error)
-                _snackbarEvent.emit(detail)
+                _snackbarEvent.emit(curStrings().updateError)
             }
         }
     }
@@ -150,12 +151,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         installResult.onFailure { error ->
                             val detail = resolveUpdateErrorDetail(error)
                             android.util.Log.e("MainViewModel", "Update install failed: $detail", error)
-                            _snackbarEvent.emit(detail)
+                            _snackbarEvent.emit(curStrings().updateError)
                         }
                     }.onFailure { error ->
                         val detail = resolveUpdateErrorDetail(error)
                         android.util.Log.e("MainViewModel", "Update download failed: $detail", error)
-                        _snackbarEvent.emit(detail)
+                        _snackbarEvent.emit(curStrings().updateError)
                     }
                 }
                 is UpdateStatus.Downloaded -> {
@@ -166,7 +167,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     installResult.onFailure { error ->
                         val detail = resolveUpdateErrorDetail(error)
                         android.util.Log.e("MainViewModel", "Update install failed: $detail", error)
-                        _snackbarEvent.emit(detail)
+                        _snackbarEvent.emit(curStrings().updateError)
                     }
                 }
                 else -> {
@@ -677,10 +678,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onComplete(true, null)
             } else {
                 val ex = res.exceptionOrNull()
-                val errMsg = ex?.message?.takeIf { it.isNotBlank() }
-                    ?: ex?.localizedMessage?.takeIf { it.isNotBlank() }
-                    ?: curStrings().googleSignInFailed
-                android.util.Log.e("GoogleAuth", "Google Sign-In failed in MainViewModel: $errMsg", ex)
+                val isCancelled = ex is GetCredentialCancellationException ||
+                    ex?.cause is GetCredentialCancellationException
+                val errMsg = if (isCancelled) {
+                    curStrings().googleSignInCancelled
+                } else {
+                    ex?.message?.takeIf { it.isNotBlank() }
+                        ?: ex?.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: curStrings().googleSignInFailed
+                }
+                if (isCancelled) {
+                    android.util.Log.i("GoogleAuth", "Google Sign-In cancelled in MainViewModel")
+                } else {
+                    android.util.Log.e("GoogleAuth", "Google Sign-In failed in MainViewModel: $errMsg", ex)
+                }
                 _snackbarEvent.emit(errMsg)
                 onComplete(false, errMsg)
             }

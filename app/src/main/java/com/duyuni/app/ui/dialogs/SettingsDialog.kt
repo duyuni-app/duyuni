@@ -779,7 +779,7 @@ fun SettingsDialog(
                             is UpdateStatus.Error -> {
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = updateState.message.ifBlank { strings.updateError },
+                                    text = strings.updateError,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.testTag("settings_update_status_text")

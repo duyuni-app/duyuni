@@ -79,7 +79,7 @@ class AppUpdateManager(
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
-        .followSslRedirects(true)
+        .followSslRedirects(false)
         .addInterceptor { chain ->
             val original = chain.request()
             val request = if (original.header("User-Agent") == null) {
@@ -260,8 +260,10 @@ class AppUpdateManager(
             }
 
             val apkUrl = payload.apkUrl?.trim().orEmpty()
-            if (!apkUrl.startsWith("https://", ignoreCase = true)) {
-                val errorMsg = "Invalid APK download URL: HTTPS is required"
+            val isAllowedGithubUrl = apkUrl.startsWith("https://github.com/", ignoreCase = true) ||
+                apkUrl.startsWith("https://objects.githubusercontent.com/", ignoreCase = true)
+            if (!isAllowedGithubUrl) {
+                val errorMsg = "Invalid APK download URL: only trusted GitHub HTTPS URLs are allowed"
                 Log.e("AppUpdateManager", errorMsg)
                 _updateStatus.value = UpdateStatus.Error(errorMsg)
                 return@withContext Result.failure(SecurityException(errorMsg))
@@ -364,6 +366,7 @@ class AppUpdateManager(
                     FileOutputStream(tempFile).use { output ->
                         val buffer = ByteArray(8192)
                         var bytesDownloaded = 0L
+                        var lastPercent = -1
                         var read: Int
 
                         while (input.read(buffer).also { read = it } != -1) {
@@ -376,8 +379,11 @@ class AppUpdateManager(
                                 0
                             }
 
-                            _updateStatus.value = UpdateStatus.Downloading(percent, bytesDownloaded, totalBytes)
-                            onProgress?.invoke(bytesDownloaded, totalBytes, percent)
+                            if (percent != lastPercent) {
+                                lastPercent = percent
+                                _updateStatus.value = UpdateStatus.Downloading(percent, bytesDownloaded, totalBytes)
+                                onProgress?.invoke(bytesDownloaded, totalBytes, percent)
+                            }
                         }
                         output.flush()
                     }

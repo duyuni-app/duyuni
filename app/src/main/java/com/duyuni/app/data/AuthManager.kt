@@ -942,6 +942,8 @@ class AuthManager(private val context: Context) {
 
                 val response = try {
                     credentialManager.getCredential(activityContext, request)
+                } catch (e: GetCredentialCancellationException) {
+                    return Result.failure(e)
                 } catch (e: GetCredentialException) {
                     val apkSha1 = logAppSigningSha1(activityContext)
                     val errorMessage = buildString {
@@ -952,7 +954,7 @@ class AuthManager(private val context: Context) {
                         appendLine("APK SHA-1: $apkSha1")
                     }
                     Log.e("GoogleAuth", errorMessage, e)
-                    return Result.failure(Exception(errorMessage, e))
+                    return Result.failure(Exception("تعذر تسجيل الدخول عبر Google", e))
                 }
                 val credential = response.credential
 

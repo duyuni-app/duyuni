@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import com.duyuni.app.model.AppCurrency
 import com.duyuni.app.model.TransactionType
 import com.duyuni.app.model.TransactionWithRepayments
+import com.duyuni.app.util.AmountInput
 import com.duyuni.app.util.AppLanguageManager
 import com.duyuni.app.util.AppPrivacyManager
 import com.duyuni.app.util.Formatters
@@ -210,7 +211,9 @@ fun RecordPaymentDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val formattedFullRemaining = remember(remaining) {
-                        Formatters.formatEditableAmount(remaining)
+                        if (remaining.isFinite()) {
+                            remaining.toBigDecimal().setScale(2, RoundingMode.HALF_UP).toPlainString()
+                        } else ""
                     }
                     FilterChip(
                         selected = amountText == formattedFullRemaining,
@@ -247,7 +250,7 @@ fun RecordPaymentDialog(
                 DuyuniTextField(
                     value = amountText,
                     onValueChange = {
-                        amountText = Formatters.sanitizeAmountInput(it)
+                        amountText = AmountInput.filter(amountText, it)
                         amountError = null
                     },
                     label = { Text(paymentInputLabel) },
@@ -297,7 +300,7 @@ fun RecordPaymentDialog(
             Button(
                 onClick = {
                     if (isSaving || isClicked) return@Button
-                    val amountBd = Formatters.parseAmount(amountText)
+                    val amountBd = AmountInput.parse(amountText)
                     if (amountBd == null || amountBd <= BigDecimal.ZERO) {
                         amountError = strings.validationPaymentAmountInvalid
                         return@Button

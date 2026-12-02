@@ -75,7 +75,7 @@ class AppUpdateManagerTest {
                 RemoteUpdatePayload(
                     versionCode = 6L,
                     versionName = "1.5",
-                    apkUrl = "https://cdn.example.com/duyuni/app-release.apk",
+                    apkUrl = "https://github.com/example/duyuni/releases/download/v1.5/app-release.apk",
                     sha256 = validSha256,
                     releaseTitle = "Duyuni v1.5",
                     releaseNotes = "Bug fixes",
@@ -93,7 +93,7 @@ class AppUpdateManagerTest {
         assertEquals(6, updateInfo.versionCode)
         assertEquals("1.5", updateInfo.versionName)
         assertEquals("v1.5", updateInfo.tagName)
-        assertEquals("https://cdn.example.com/duyuni/app-release.apk", updateInfo.asset.downloadUrl)
+        assertEquals("https://github.com/example/duyuni/releases/download/v1.5/app-release.apk", updateInfo.asset.downloadUrl)
         assertEquals(validSha256, updateInfo.sha256)
         assertEquals(validSha256, updateInfo.asset.sha256)
         assertTrue(manager.updateStatus.value is UpdateStatus.Available)
@@ -106,7 +106,7 @@ class AppUpdateManagerTest {
                 RemoteUpdatePayload(
                     versionCode = 5L,
                     versionName = "1.4",
-                    apkUrl = "https://cdn.example.com/duyuni/app-release.apk",
+                    apkUrl = "https://objects.githubusercontent.com/github-production-release-asset/app-release.apk",
                     sha256 = validSha256
                 )
             }
@@ -140,13 +140,32 @@ class AppUpdateManagerTest {
     }
 
     @Test
+    fun testCheckForUpdate_disallowedHttpsHost_failsClosed() = runBlocking {
+        val manager = AppUpdateManager(context).apply {
+            testUpdateConfigFetcher = {
+                RemoteUpdatePayload(
+                    versionCode = 6L,
+                    versionName = "1.5",
+                    apkUrl = "https://evil.example.com/app-release.apk",
+                    sha256 = validSha256
+                )
+            }
+        }
+
+        val result = manager.checkForUpdate(currentVersion = "1.4", currentVersionCode = 5)
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is SecurityException)
+        assertTrue(manager.updateStatus.value is UpdateStatus.Error)
+    }
+
+    @Test
     fun testCheckForUpdate_invalidOrMissingSha256_failsClosed() = runBlocking {
         val manager = AppUpdateManager(context).apply {
             testUpdateConfigFetcher = {
                 RemoteUpdatePayload(
                     versionCode = 6L,
                     versionName = "1.5",
-                    apkUrl = "https://cdn.example.com/duyuni/app-release.apk",
+                    apkUrl = "https://github.com/example/duyuni/releases/download/v1.5/app-release.apk",
                     sha256 = "not-a-valid-sha256"
                 )
             }
