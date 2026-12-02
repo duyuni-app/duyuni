@@ -23,6 +23,7 @@ import com.google.firebase.firestore.SetOptions
 import android.util.Log
 import android.util.Patterns
 import com.duyuni.app.BuildConfig
+import com.duyuni.app.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -97,6 +98,14 @@ class AuthManager(private val context: Context) {
     }
 
     fun getPendingEmail(): String? = prefs.getString(KEY_PENDING_EMAIL, null)
+
+    private fun getDefaultWebClientId(context: Context): String {
+        val clientId = context.getString(R.string.default_web_client_id).trim()
+        if (clientId.isBlank()) {
+            throw IllegalStateException("Missing default_web_client_id resource from google-services.json")
+        }
+        return clientId
+    }
 
     fun cancelPendingEmailVerification() {
         clearPendingEmail()
@@ -862,19 +871,12 @@ class AuthManager(private val context: Context) {
                 )
             } else {
                 val credentialManager = CredentialManager.create(activityContext)
-                val resId = activityContext.resources.getIdentifier("default_web_client_id", "string", activityContext.packageName)
-                val webClientId = if (resId != 0) activityContext.getString(resId) else null
+                val webClientId = getDefaultWebClientId(activityContext)
 
                 val googleIdOptionBuilder = GetGoogleIdOption.Builder()
                     .setFilterByAuthorizedAccounts(false)
                     .setAutoSelectEnabled(false)
-
-                if (!webClientId.isNullOrBlank()) {
-                    googleIdOptionBuilder.setServerClientId(webClientId)
-                } else {
-                    // Default client ID if webClientId string resource not yet injected
-                    googleIdOptionBuilder.setServerClientId("google-auth-client.apps.googleusercontent.com")
-                }
+                    .setServerClientId(webClientId)
 
                 val request = GetCredentialRequest.Builder()
                     .addCredentialOption(googleIdOptionBuilder.build())
@@ -1169,18 +1171,12 @@ class AuthManager(private val context: Context) {
         }
         return try {
             val credentialManager = CredentialManager.create(activityContext)
-            val resId = activityContext.resources.getIdentifier("default_web_client_id", "string", activityContext.packageName)
-            val webClientId = if (resId != 0) activityContext.getString(resId) else null
+            val webClientId = getDefaultWebClientId(activityContext)
 
             val googleIdOptionBuilder = GetGoogleIdOption.Builder()
                 .setFilterByAuthorizedAccounts(false)
                 .setAutoSelectEnabled(false)
-
-            if (!webClientId.isNullOrBlank()) {
-                googleIdOptionBuilder.setServerClientId(webClientId)
-            } else {
-                googleIdOptionBuilder.setServerClientId("google-auth-client.apps.googleusercontent.com")
-            }
+                .setServerClientId(webClientId)
 
             val request = GetCredentialRequest.Builder()
                 .addCredentialOption(googleIdOptionBuilder.build())
@@ -1968,18 +1964,12 @@ class AuthManager(private val context: Context) {
                 )
             } else {
                 val credentialManager = CredentialManager.create(activityContext)
-                val resId = activityContext.resources.getIdentifier("default_web_client_id", "string", activityContext.packageName)
-                val webClientId = if (resId != 0) activityContext.getString(resId) else null
+                val webClientId = getDefaultWebClientId(activityContext)
 
                 val googleIdOptionBuilder = GetGoogleIdOption.Builder()
                     .setFilterByAuthorizedAccounts(false)
                     .setAutoSelectEnabled(false)
-
-                if (!webClientId.isNullOrBlank()) {
-                    googleIdOptionBuilder.setServerClientId(webClientId)
-                } else {
-                    googleIdOptionBuilder.setServerClientId("google-auth-client.apps.googleusercontent.com")
-                }
+                    .setServerClientId(webClientId)
 
                 val request = GetCredentialRequest.Builder()
                     .addCredentialOption(googleIdOptionBuilder.build())
@@ -2303,18 +2293,12 @@ class AuthManager(private val context: Context) {
 
             // 5. Launch Google Credential Manager to obtain the NEW Google account credential
             val credentialManager = CredentialManager.create(activityContext)
-            val resId = activityContext.resources.getIdentifier("default_web_client_id", "string", activityContext.packageName)
-            val webClientId = if (resId != 0) activityContext.getString(resId) else null
+            val webClientId = getDefaultWebClientId(activityContext)
 
             val googleIdOptionBuilder = GetGoogleIdOption.Builder()
                 .setFilterByAuthorizedAccounts(false)
                 .setAutoSelectEnabled(false)
-
-            if (!webClientId.isNullOrBlank()) {
-                googleIdOptionBuilder.setServerClientId(webClientId)
-            } else {
-                googleIdOptionBuilder.setServerClientId("google-auth-client.apps.googleusercontent.com")
-            }
+                .setServerClientId(webClientId)
 
             val request = GetCredentialRequest.Builder()
                 .addCredentialOption(googleIdOptionBuilder.build())
