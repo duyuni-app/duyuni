@@ -73,8 +73,22 @@ sealed class UpdateStatus {
 class AppUpdateManager(
     private val context: Context,
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .addInterceptor { chain ->
+            val original = chain.request()
+            val request = if (original.header("User-Agent") == null) {
+                original.newBuilder()
+                    .header("User-Agent", USER_AGENT)
+                    .build()
+            } else {
+                original
+            }
+            chain.proceed(request)
+        }
         .build()
 ) {
 
@@ -88,6 +102,13 @@ class AppUpdateManager(
         const val FIRESTORE_UPDATE_DOCUMENT = "update"
         const val CACHE_DIR_NAME = "updates"
         const val DEFAULT_APK_NAME = "app-release.apk"
+        const val USER_AGENT = "Duyuni-Update"
+
+        private fun formatExceptionReason(e: Exception): String {
+            val type = e::class.java.simpleName.ifBlank { "Exception" }
+            val msg = e.message?.trim()
+            return if (!msg.isNullOrEmpty()) "$type: $msg" else type
+        }
 
         fun cleanVersion(version: String): String {
             return version.trim().removePrefix("v").removePrefix("V").trim()
@@ -271,7 +292,8 @@ class AppUpdateManager(
             Result.success(updateInfo)
         } catch (e: Exception) {
             Log.e("AppUpdateManager", "Failed to check for updates: ${e.message}", e)
-            _updateStatus.value = UpdateStatus.Error(e.message ?: "Unknown error checking update", e)
+            val detailedError = formatExceptionReason(e)
+            _updateStatus.value = UpdateStatus.Error(detailedError, e)
             Result.failure(e)
         }
     }
@@ -302,15 +324,16 @@ class AppUpdateManager(
         try {
             val request = Request.Builder()
                 .url(apkAsset.downloadUrl)
-                .header("User-Agent", "Duyuni-Android-App")
+                .header("User-Agent", USER_AGENT)
                 .get()
                 .build()
 
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    val errorMsg = "Download failed with HTTP ${response.code}: ${response.message}"
+                    val statusDetail = response.message.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                    val errorMsg = "Download failed with HTTP ${response.code}$statusDetail"
                     _updateStatus.value = UpdateStatus.Error(errorMsg)
-                    return@withContext Result.failure(Exception(errorMsg))
+                    return@withContext Result.failure(java.io.IOException(errorMsg))
                 }
 
                 val body = response.body ?: throw IllegalStateException("Empty response body")
@@ -343,11 +366,9 @@ class AppUpdateManager(
                 if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
                     tempFile.delete()
                     if (targetFile.exists()) targetFile.delete()
-                    val errorMsg = "APK integrity check failed (SHA-256 mismatch)."
+                    val errorMsg = "APK integrity check failed (SHA-256 mismatch). Expected $expectedSha256, got $actualSha256"
                     _updateStatus.value = UpdateStatus.Error(errorMsg)
-                    return@withContext Result.failure(
-                        SecurityException("$errorMsg Expected $expectedSha256, got $actualSha256")
-                    )
+                    return@withContext Result.failure(SecurityException(errorMsg))
                 }
 
                 if (tempFile.exists()) {
@@ -366,7 +387,8 @@ class AppUpdateManager(
         } catch (e: Exception) {
             Log.e("AppUpdateManager", "Failed to download update: ${e.message}", e)
             if (tempFile.exists()) tempFile.delete()
-            _updateStatus.value = UpdateStatus.Error(e.message ?: "Download failed", e)
+            val detailedError = formatExceptionReason(e)
+            _updateStatus.value = UpdateStatus.Error(detailedError, e)
             Result.failure(e)
         }
     }
@@ -428,9 +450,9 @@ class AppUpdateManager(
             val actualHash = computeSha256(apkFile)
             if (!actualHash.equals(targetHash, ignoreCase = true)) {
                 apkFile.delete()
-                val errorMsg = "APK integrity check failed before installation."
+                val errorMsg = "APK integrity check failed before installation. Expected $targetHash, got $actualHash"
                 _updateStatus.value = UpdateStatus.Error(errorMsg)
-                return Result.failure(SecurityException("$errorMsg Expected $targetHash, got $actualHash"))
+                return Result.failure(SecurityException(errorMsg))
             }
 
             val intent = createInstallIntent(apkFile)
@@ -438,6 +460,8 @@ class AppUpdateManager(
             Result.success(Unit)
         } catch (e: Exception) {
             Log.e("AppUpdateManager", "Failed to launch installer: ${e.message}", e)
+            val detailedError = formatExceptionReason(e)
+            _updateStatus.value = UpdateStatus.Error(detailedError, e)
             Result.failure(e)
         }
     }

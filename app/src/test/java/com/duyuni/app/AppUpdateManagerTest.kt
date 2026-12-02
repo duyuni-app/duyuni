@@ -310,6 +310,94 @@ class AppUpdateManagerTest {
         assertTrue(installResult.isFailure)
         assertTrue(installResult.exceptionOrNull() is SecurityException)
         assertFalse(downloadedApk.exists())
-        assertTrue(manager.updateStatus.value is UpdateStatus.Error)
+        val installError = manager.updateStatus.value as? UpdateStatus.Error
+        assertNotNull(installError)
+        assertTrue(installError!!.message.contains("Expected $actualHash"))
+    }
+
+    @Test
+    fun testDownloadUpdate_sendsDuyuniUpdateUserAgentAndPropagatesHttp404Detail() = runBlocking {
+        var capturedUserAgent: String? = null
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                capturedUserAgent = chain.request().header("User-Agent")
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(404)
+                    .message("Not Found")
+                    .body("".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val manager = AppUpdateManager(context, mockClient)
+        val asset = ReleaseAsset(
+            id = 7L,
+            name = "app-release.apk",
+            contentType = "application/vnd.android.package-archive",
+            sizeBytes = 100L,
+            downloadUrl = "https://github.com/example/repo/releases/download/v1.6/app-release.apk",
+            sha256 = validSha256
+        )
+        val updateInfo = UpdateInfo(
+            tagName = "v1.6",
+            versionName = "1.6",
+            releaseTitle = "v1.6",
+            releaseNotes = "",
+            publishedAt = "",
+            asset = asset,
+            isUpdateAvailable = true,
+            currentVersion = "1.5",
+            sha256 = validSha256,
+            versionCode = 7
+        )
+
+        val result = manager.downloadUpdate(updateInfo)
+        assertEquals(AppUpdateManager.USER_AGENT, capturedUserAgent)
+        assertTrue(result.isFailure)
+        val err = manager.updateStatus.value as? UpdateStatus.Error
+        assertNotNull(err)
+        assertTrue(err!!.message.contains("HTTP 404"))
+        assertTrue(err.message.contains("Not Found"))
+    }
+
+    @Test
+    fun testDownloadUpdate_networkTimeoutPropagatesExactExceptionReason() = runBlocking {
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { _ ->
+                throw java.net.SocketTimeoutException("Read timed out")
+            }
+            .build()
+
+        val manager = AppUpdateManager(context, mockClient)
+        val asset = ReleaseAsset(
+            id = 7L,
+            name = "app-release.apk",
+            contentType = "application/vnd.android.package-archive",
+            sizeBytes = 100L,
+            downloadUrl = "https://github.com/example/repo/releases/download/v1.6/app-release.apk",
+            sha256 = validSha256
+        )
+        val updateInfo = UpdateInfo(
+            tagName = "v1.6",
+            versionName = "1.6",
+            releaseTitle = "v1.6",
+            releaseNotes = "",
+            publishedAt = "",
+            asset = asset,
+            isUpdateAvailable = true,
+            currentVersion = "1.5",
+            sha256 = validSha256,
+            versionCode = 7
+        )
+
+        val result = manager.downloadUpdate(updateInfo)
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is java.net.SocketTimeoutException)
+        val err = manager.updateStatus.value as? UpdateStatus.Error
+        assertNotNull(err)
+        assertTrue(err!!.message.contains("SocketTimeoutException"))
+        assertTrue(err.message.contains("Read timed out"))
     }
 }

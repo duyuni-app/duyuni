@@ -114,9 +114,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         downloadAndInstallUpdate(context)
     }
 
+    private fun resolveUpdateErrorDetail(error: Throwable): String {
+        val statusMsg = (updateManager.updateStatus.value as? UpdateStatus.Error)?.message
+            ?.takeIf { it.isNotBlank() }
+        return statusMsg
+            ?: error.message?.takeIf { it.isNotBlank() }
+            ?: error::class.java.simpleName
+    }
+
     fun checkForUpdateManual() {
         viewModelScope.launch {
-            updateManager.checkForUpdate()
+            val result = updateManager.checkForUpdate()
+            result.onFailure { error ->
+                _snackbarEvent.emit("${curStrings().updateError}: ${resolveUpdateErrorDetail(error)}")
+            }
         }
     }
 
@@ -130,17 +141,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 is UpdateStatus.Available -> {
                     val result = updateManager.downloadUpdate(currentStatus.info)
                     result.onSuccess { apkFile ->
-                        updateManager.installApk(
+                        val installResult = updateManager.installApk(
                             apkFile,
                             currentStatus.info.sha256 ?: currentStatus.info.asset.sha256
                         )
+                        installResult.onFailure { error ->
+                            _snackbarEvent.emit("${curStrings().updateError}: ${resolveUpdateErrorDetail(error)}")
+                        }
+                    }.onFailure { error ->
+                        _snackbarEvent.emit("${curStrings().updateError}: ${resolveUpdateErrorDetail(error)}")
                     }
                 }
                 is UpdateStatus.Downloaded -> {
-                    updateManager.installApk(
+                    val installResult = updateManager.installApk(
                         currentStatus.apkFile,
                         currentStatus.info.sha256 ?: currentStatus.info.asset.sha256
                     )
+                    installResult.onFailure { error ->
+                        _snackbarEvent.emit("${curStrings().updateError}: ${resolveUpdateErrorDetail(error)}")
+                    }
                 }
                 else -> {
                     // No update available or already in progress

@@ -778,8 +778,13 @@ fun SettingsDialog(
                             }
                             is UpdateStatus.Error -> {
                                 Spacer(modifier = Modifier.height(4.dp))
+                                val errorText = if (updateState.message.isNotBlank()) {
+                                    "${strings.updateError}: ${updateState.message}"
+                                } else {
+                                    strings.updateError
+                                }
                                 Text(
-                                    text = strings.updateError,
+                                    text = errorText,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.error,
                                     modifier = Modifier.testTag("settings_update_status_text")
