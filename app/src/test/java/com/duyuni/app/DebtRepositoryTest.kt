@@ -322,4 +322,46 @@ class DebtRepositoryTest {
         assertEquals(900.0, updatedTx.amount, 0.001)
         assertEquals(DebtStatus.PARTIALLY_PAID, updatedTx.status)
     }
+
+    @Test
+    fun updateTransaction_personChanged_updatesAssociatedRepaymentsPersonId() = runBlocking {
+        val userId = "guest"
+        val personA = Person(id = "person_a", userId = userId, firstName = "Ali", lastName = "One")
+        val personB = Person(id = "person_b", userId = userId, firstName = "Omar", lastName = "Two")
+        db.personDao().insertPerson(personA)
+        db.personDao().insertPerson(personB)
+
+        val tx = DebtTransaction(
+            id = "tx_reassign_1",
+            userId = userId,
+            personId = personA.id,
+            type = TransactionType.LENT,
+            amount = 1000.0,
+            transactionDate = System.currentTimeMillis()
+        )
+        db.transactionDao().insertTransaction(tx)
+
+        assertTrue(
+            repository.recordRepayment(
+                userId = userId,
+                transactionId = tx.id,
+                personId = personA.id,
+                amount = 400.0,
+                repaymentDate = System.currentTimeMillis(),
+                note = "Part 1"
+            ).isSuccess
+        )
+
+        val editRes = repository.updateTransaction(
+            transaction = tx.copy(personId = personB.id),
+            personName = personB.fullName,
+            userId = userId
+        )
+        assertTrue(editRes.isSuccess)
+
+        val repayments = db.repaymentDao().getRepaymentsListDirect(userId)
+            .filter { it.transactionId == tx.id }
+        assertEquals(1, repayments.size)
+        assertEquals(personB.id, repayments.first().personId)
+    }
 }

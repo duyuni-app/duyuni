@@ -558,4 +558,56 @@ class AccountDeletionTest {
         // 2. Standard final deletion button must exist
         composeTestRule.onNodeWithTag("confirm_delete_account_button").assertIsDisplayed()
     }
+
+    @Test
+    fun testSignOutAndDeleteAccountClearCachedUserProfilePrefs() = runBlocking {
+        val uid = "uid_cleanup_test_99"
+        val prefs = context.getSharedPreferences("dain_auth_prefs", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("google_photo_url_$uid", "https://example.com/photo.jpg")
+            .putString("custom_display_name_$uid", "Custom Name")
+            .commit()
+
+        authManager.setSessionForTesting(
+            UserSession(
+                userId = uid,
+                email = "cleanup@duyuni.com",
+                displayName = "Custom Name",
+                photoUrl = "https://example.com/photo.jpg",
+                isLocalOnly = false,
+                isEmailVerified = true
+            )
+        )
+
+        authManager.signOut()
+
+        assertFalse(prefs.contains("google_photo_url_$uid"))
+        assertFalse(prefs.contains("custom_display_name_$uid"))
+
+        // Also verify deleteAccountWithPassword removes them
+        prefs.edit()
+            .putString("google_photo_url_$uid", "https://example.com/photo2.jpg")
+            .putString("custom_display_name_$uid", "Custom Name 2")
+            .commit()
+        authManager.setSessionForTesting(
+            UserSession(
+                userId = uid,
+                email = "cleanup@duyuni.com",
+                displayName = "Custom Name 2",
+                isLocalOnly = false,
+                isEmailVerified = true
+            )
+        )
+        authManager.testFirebaseOps = object : com.duyuni.app.data.AuthManager.FirebaseEmailTestOps {
+            override suspend fun reauthenticate(email: String, pass: String): Result<Unit> = Result.success(Unit)
+            override fun getCurrentEmail(): String = "cleanup@duyuni.com"
+        }
+        authManager.firestoreDeleter = { Result.success(Unit) }
+        authManager.authUserDeleter = { Result.success(Unit) }
+
+        val deleteResult = authManager.deleteAccountWithPassword("valid_pass") {}
+        assertTrue(deleteResult.isSuccess)
+        assertFalse(prefs.contains("google_photo_url_$uid"))
+        assertFalse(prefs.contains("custom_display_name_$uid"))
+    }
 }

@@ -2549,7 +2549,8 @@ class AccountCredentialManagementTest {
         val customDuyuniName = "المحاسب المالي المخصص"
         val googleDisplayName = "Johnathan Google Doe"
 
-        // User sets custom display name in Duyuni
+        // User sets custom display name in Duyuni (persisted to Firestore in prod; simulated in Robolectric)
+        authManager.testRemoteDisplayNamesForTesting = mutableMapOf()
         val initialSession = UserSession(primaryUid, email, "Initial", null, false, true)
         authManager.setSessionForTesting(initialSession)
 

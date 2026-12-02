@@ -39,6 +39,9 @@ interface RepaymentDao {
     @Query("DELETE FROM repayments WHERE personId IN (:personIds)")
     suspend fun deleteRepaymentsForPeople(personIds: List<String>): Int
 
+    @Query("UPDATE repayments SET personId = :newPersonId WHERE transactionId = :transactionId AND userId = :userId")
+    suspend fun updatePersonForTransactionRepayments(transactionId: String, userId: String, newPersonId: String)
+
     @Query("DELETE FROM repayments WHERE userId = :userId")
     suspend fun deleteAllRepaymentsForUser(userId: String)
 }

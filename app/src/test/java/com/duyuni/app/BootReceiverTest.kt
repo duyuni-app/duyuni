@@ -9,10 +9,16 @@ import com.duyuni.app.model.DebtStatus
 import com.duyuni.app.model.DebtTransaction
 import com.duyuni.app.model.Person
 import com.duyuni.app.model.TransactionType
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Intent
 import com.duyuni.app.notifications.BootReceiver
+import com.duyuni.app.notifications.DebtReminderReceiver
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -91,7 +97,7 @@ class BootReceiverTest {
             status = DebtStatus.ACTIVE,
             isDeleted = true
         )
-        // 4. Past reminder time -> MUST NOT be scheduled
+        // 4. Past reminder time -> MUST be scheduled immediately (now + 5000ms)
         val pastReminderTx = DebtTransaction(
             id = "tx_past_reminder",
             userId = userId,
@@ -123,11 +129,35 @@ class BootReceiverTest {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val shadowAlarmManager = shadowOf(alarmManager)
 
+        val beforeCall = System.currentTimeMillis()
         receiver.reschedulePendingReminders(context = context, db = db, userId = userId)
+        val afterCall = System.currentTimeMillis()
 
-        assertEquals(1, shadowAlarmManager.scheduledAlarms.size)
-        val expectedTrigger = validTx.dueDate!! - TimeUnit.DAYS.toMillis(validTx.reminderDaysBefore!!.toLong())
-        assertEquals(expectedTrigger, shadowAlarmManager.scheduledAlarms.first().triggerAtTime)
+        assertEquals(2, shadowAlarmManager.scheduledAlarms.size)
+        val expectedFutureTrigger = validTx.dueDate!! - TimeUnit.DAYS.toMillis(validTx.reminderDaysBefore!!.toLong())
+        val triggerTimes = shadowAlarmManager.scheduledAlarms.map { it.triggerAtTime }
+        assertTrue(triggerTimes.contains(expectedFutureTrigger))
+        val missedTrigger = triggerTimes.first { it != expectedFutureTrigger }
+        assertTrue(missedTrigger in (beforeCall + 5000L)..(afterCall + 5000L))
+    }
+
+    @Test
+    fun debtReminderReceiver_postsNotificationWithSecretLockScreenVisibility() {
+        val intent = Intent(context, DebtReminderReceiver::class.java).apply {
+            putExtra(DebtReminderReceiver.EXTRA_TX_ID, "tx_secret_1")
+            putExtra(DebtReminderReceiver.EXTRA_PERSON_NAME, "Karim")
+            putExtra(DebtReminderReceiver.EXTRA_AMOUNT, "5,000 دج")
+            putExtra(DebtReminderReceiver.EXTRA_TYPE, "LENT")
+            putExtra(DebtReminderReceiver.EXTRA_DUE_DATE, "01 Jan 2026")
+        }
+
+        DebtReminderReceiver().onReceive(context, intent)
+
+        val notificationManager =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val posted = shadowOf(notificationManager).allNotifications.lastOrNull()
+        assertNotNull(posted)
+        assertEquals(Notification.VISIBILITY_SECRET, posted!!.visibility)
     }
 
     @Test

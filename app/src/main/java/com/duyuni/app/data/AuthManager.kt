@@ -354,6 +354,7 @@ class AuthManager(private val context: Context) {
     internal var testUserDeleter: (suspend (user: FirebaseUser) -> Result<Unit>)? = null
     internal var testUserDeleterById: (suspend (userId: String) -> Result<Unit>)? = null
     internal var onProfileCreatedForTesting: ((userId: String, email: String?) -> Unit)? = null
+    internal var testRemoteDisplayNamesForTesting: MutableMap<String, String>? = null
 
     internal suspend fun deleteNewlyCreatedFirebaseUser(user: FirebaseUser): Result<Unit> {
         if (BuildConfig.DEBUG) {
@@ -590,6 +591,9 @@ class AuthManager(private val context: Context) {
         if (BuildConfig.DEBUG) {
             Log.d("UnifiedFlowLog", "[clearSession] caller=$caller, pendingEmailBefore=${maskEmail(getPendingEmail())}, isPendingUnifiedBefore=${isPendingUnifiedAccountChange()}, forceClearPendingUnified=$forceClearPendingUnified")
         }
+        val activeUid = prefs.getString(KEY_USER_ID, null)
+            ?: _currentSession.value?.userId
+            ?: firebaseAuth?.currentUser?.uid
         val isPending = isPendingUnifiedAccountChange()
         val editor = prefs.edit()
             .remove(KEY_USER_ID)
@@ -601,7 +605,15 @@ class AuthManager(private val context: Context) {
             .remove(KEY_IS_GOOGLE_USER)
             .remove(KEY_HAS_PASSWORD_PROVIDER)
 
+        if (!activeUid.isNullOrBlank()) {
+            editor.remove("google_photo_url_$activeUid")
+            editor.remove("custom_display_name_$activeUid")
+        }
+
         if (!isPending || forceClearPendingUnified) {
+            prefs.all.keys
+                .filter { it.startsWith("google_photo_url_") || it.startsWith("custom_display_name_") }
+                .forEach { editor.remove(it) }
             editor.remove(KEY_PENDING_EMAIL)
             editor.remove(KEY_PENDING_UNIFIED_CHANGE)
             editor.remove(KEY_PENDING_UNIFIED_EMAIL)
@@ -700,6 +712,12 @@ class AuthManager(private val context: Context) {
                             Log.w("AuthManager", "Error storing user profile to Firestore: ${e.message}")
                             cont.resume(Unit)
                         }
+                }
+            } else if (BuildConfig.DEBUG) {
+                val simulatedRemoteName = testRemoteDisplayNamesForTesting?.get(userId)?.takeIf { it.isNotBlank() }
+                if (simulatedRemoteName != null) {
+                    effectiveDisplayName = simulatedRemoteName
+                    prefs.edit().putString("custom_display_name_$userId", simulatedRemoteName).apply()
                 }
             }
         } catch (e: Exception) {
@@ -1147,6 +1165,8 @@ class AuthManager(private val context: Context) {
                 )
                 db.collection("users").document(updated.userId)
                     .set(profileMap, SetOptions.merge())
+            } else if (BuildConfig.DEBUG) {
+                testRemoteDisplayNamesForTesting?.set(updated.userId, trimmed)
             }
         } catch (e: Exception) {
             Log.w("AuthManager", "Could not sync display name to Firestore: ${e.message}")
@@ -2641,6 +2661,10 @@ class AuthManager(private val context: Context) {
         }
 
         // 5. Clear local session & state ONLY after all required deletion steps succeed
+        prefs.edit()
+            .remove("google_photo_url_$uid")
+            .remove("custom_display_name_$uid")
+            .apply()
         clearSession()
         _currentSession.value = null
         _authState.value = AuthState.Unauthenticated
@@ -2716,6 +2740,10 @@ class AuthManager(private val context: Context) {
         }
 
         // 5. Clear local session & state ONLY after all required deletion steps succeed
+        prefs.edit()
+            .remove("google_photo_url_$uid")
+            .remove("custom_display_name_$uid")
+            .apply()
         clearSession()
         _currentSession.value = null
         _authState.value = AuthState.Unauthenticated

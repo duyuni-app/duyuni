@@ -21,9 +21,9 @@ object ReminderScheduler {
         val daysBefore = transaction.reminderDaysBefore ?: return
         if (daysBefore < 0) return
 
-        val reminderTimeMillis = dueDate - TimeUnit.DAYS.toMillis(daysBefore.toLong())
-        // If the reminder time is already in the past, do not schedule
-        if (reminderTimeMillis <= System.currentTimeMillis()) return
+        val now = System.currentTimeMillis()
+        val computedReminderTime = dueDate - TimeUnit.DAYS.toMillis(daysBefore.toLong())
+        val reminderTimeMillis = if (computedReminderTime <= now) now + 5000L else computedReminderTime
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
 

@@ -2,11 +2,15 @@ package com.duyuni.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.provider.Settings
 import java.security.MessageDigest
 import java.security.SecureRandom
 
-class AppLockStore(context: Context) {
+class AppLockStore(
+    context: Context,
+    private val elapsedClock: () -> Long = { SystemClock.elapsedRealtime() }
+) {
 
     private val appContext: Context = context.applicationContext
 
@@ -22,6 +26,8 @@ class AppLockStore(context: Context) {
         private const val KEY_LAST_BG_BOOT_COUNT = "last_background_boot_count"
         private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
         private const val KEY_LOCKOUT_UNTIL = "lockout_until"
+        private const val KEY_LOCKOUT_UNTIL_ELAPSED = "lockout_until_elapsed"
+        private const val KEY_LOCKOUT_BOOT_COUNT = "lockout_boot_count"
         private const val KEY_IS_LOCKED = "is_locked"
 
         const val MAX_FAILED_ATTEMPTS = 8
@@ -60,6 +66,8 @@ class AppLockStore(context: Context) {
             .putBoolean(KEY_IS_LOCKED, false)
             .putInt(KEY_FAILED_ATTEMPTS, 0)
             .remove(KEY_LOCKOUT_UNTIL)
+            .remove(KEY_LOCKOUT_UNTIL_ELAPSED)
+            .remove(KEY_LOCKOUT_BOOT_COUNT)
             .remove(KEY_LAST_BG_TIMESTAMP)
             .remove(KEY_LAST_BG_BOOT_COUNT)
             .commit()
@@ -73,6 +81,8 @@ class AppLockStore(context: Context) {
             .remove(KEY_PIN_SALT)
             .putInt(KEY_FAILED_ATTEMPTS, 0)
             .remove(KEY_LOCKOUT_UNTIL)
+            .remove(KEY_LOCKOUT_UNTIL_ELAPSED)
+            .remove(KEY_LOCKOUT_BOOT_COUNT)
             .remove(KEY_LAST_BG_TIMESTAMP)
             .remove(KEY_LAST_BG_BOOT_COUNT)
             .commit()
@@ -86,21 +96,46 @@ class AppLockStore(context: Context) {
 
     // --- Failed attempts & lockout ---
     fun getFailedAttempts(): Int = prefs.getInt(KEY_FAILED_ATTEMPTS, 0)
-    fun getLockoutUntil(): Long = prefs.getLong(KEY_LOCKOUT_UNTIL, 0L)
-    fun isLockedOut(): Boolean = System.currentTimeMillis() < getLockoutUntil()
+
+    fun getRemainingLockoutMillis(): Long {
+        val untilElapsed = prefs.getLong(KEY_LOCKOUT_UNTIL_ELAPSED, 0L)
+        if (untilElapsed <= 0L) return 0L
+        val nowElapsed = elapsedClock()
+        val savedBootCount = prefs.getInt(KEY_LOCKOUT_BOOT_COUNT, -1)
+        val currentBootCount = getCurrentBootCount()
+        if (savedBootCount != -1 && currentBootCount != -1 && savedBootCount != currentBootCount) {
+            // Device rebooted since lockout started: elapsedRealtime reset to 0 at boot.
+            // Cap remaining lockout to at most LOCKOUT_DURATION_MS since boot.
+            return (LOCKOUT_DURATION_MS - nowElapsed).coerceAtLeast(0L)
+        }
+        return (untilElapsed - nowElapsed).coerceAtLeast(0L)
+    }
+
+    fun getLockoutUntil(): Long {
+        val remaining = getRemainingLockoutMillis()
+        return if (remaining > 0L) System.currentTimeMillis() + remaining else 0L
+    }
+
+    fun isLockedOut(): Boolean = getRemainingLockoutMillis() > 0L
 
     fun recordFailedAttempt(): Int {
         val attempts = getFailedAttempts() + 1
         val editor = prefs.edit().putInt(KEY_FAILED_ATTEMPTS, attempts)
         if (attempts >= MAX_FAILED_ATTEMPTS) {
-            editor.putLong(KEY_LOCKOUT_UNTIL, System.currentTimeMillis() + LOCKOUT_DURATION_MS)
+            editor.putLong(KEY_LOCKOUT_UNTIL_ELAPSED, elapsedClock() + LOCKOUT_DURATION_MS)
+            editor.putInt(KEY_LOCKOUT_BOOT_COUNT, getCurrentBootCount())
         }
         editor.apply()
         return attempts
     }
 
     fun clearFailedAttempts() {
-        prefs.edit().putInt(KEY_FAILED_ATTEMPTS, 0).remove(KEY_LOCKOUT_UNTIL).apply()
+        prefs.edit()
+            .putInt(KEY_FAILED_ATTEMPTS, 0)
+            .remove(KEY_LOCKOUT_UNTIL)
+            .remove(KEY_LOCKOUT_UNTIL_ELAPSED)
+            .remove(KEY_LOCKOUT_BOOT_COUNT)
+            .apply()
     }
 
     // --- Lock state ---

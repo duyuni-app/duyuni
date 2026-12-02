@@ -397,6 +397,8 @@ class DebtRepository(
         }
 
         val txResult = appDb.withTransaction {
+            val existingTx = txDao.getTransactionsListDirect(userId)
+                .find { it.id == transaction.id }
             val existingRepayments = repaymentDao.getRepaymentsListDirect(userId)
                 .filter { it.transactionId == transaction.id }
             val alreadyRepaid = existingRepayments.sumOf { it.amount }
@@ -412,6 +414,16 @@ class DebtRepository(
                 remaining <= 0.0001 -> DebtStatus.PAID
                 alreadyRepaid > 0.0 -> DebtStatus.PARTIALLY_PAID
                 else -> DebtStatus.ACTIVE
+            }
+
+            val personChanged = existingTx != null && existingTx.personId != transaction.personId
+            val hasMismatchedRepaymentPerson = existingRepayments.any { it.personId != transaction.personId }
+            if (personChanged || hasMismatchedRepaymentPerson) {
+                repaymentDao.updatePersonForTransactionRepayments(
+                    transactionId = transaction.id,
+                    userId = userId,
+                    newPersonId = transaction.personId
+                )
             }
 
             val updated = transaction.copy(

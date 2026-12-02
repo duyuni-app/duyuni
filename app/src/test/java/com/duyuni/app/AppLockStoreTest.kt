@@ -170,4 +170,26 @@ class AppLockStoreTest {
     fun setPinWithNonDigitsThrowsException() {
         store.setPin("12a4")
     }
+
+    @Test
+    fun lockoutUsesMonotonicElapsedClock() {
+        var elapsedNow = 100_000L
+        val monotonicStore = AppLockStore(context) { elapsedNow }
+        monotonicStore.clearAll()
+
+        for (i in 1..AppLockStore.MAX_FAILED_ATTEMPTS) {
+            monotonicStore.recordFailedAttempt()
+        }
+        assertTrue(monotonicStore.isLockedOut())
+
+        // Advancing elapsed time by 29 minutes remains locked out
+        elapsedNow += 29L * 60 * 1000
+        assertTrue(monotonicStore.isLockedOut())
+        assertEquals(60_000L, monotonicStore.getRemainingLockoutMillis())
+
+        // Advancing past 30 minutes clears lockout
+        elapsedNow += 60_001L
+        assertFalse(monotonicStore.isLockedOut())
+        assertEquals(0L, monotonicStore.getLockoutUntil())
+    }
 }
