@@ -11,7 +11,9 @@ import androidx.core.content.pm.PackageInfoCompat
 import com.duyuni.app.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Source
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -107,7 +109,14 @@ class AppUpdateManager(
         private fun formatExceptionReason(e: Exception): String {
             val type = e::class.java.simpleName.ifBlank { "Exception" }
             val msg = e.message?.trim()
-            return if (!msg.isNullOrEmpty()) "$type: $msg" else type
+            return if (e is FirebaseFirestoreException) {
+                val code = e.code.name
+                if (!msg.isNullOrEmpty()) "$type [$code]: $msg" else "$type [$code]"
+            } else if (!msg.isNullOrEmpty()) {
+                "$type: $msg"
+            } else {
+                type
+            }
         }
 
         fun cleanVersion(version: String): String {
@@ -206,17 +215,23 @@ class AppUpdateManager(
                 }
         }
         if (!snapshot.exists()) {
-            throw IllegalStateException("Update configuration document does not exist")
+            throw IllegalStateException("Update configuration document ($FIRESTORE_CONFIG_COLLECTION/$FIRESTORE_UPDATE_DOCUMENT) does not exist")
+        }
+        val rawVersionCode = snapshot.get("versionCode")
+        val parsedVersionCode = when (rawVersionCode) {
+            null -> null
+            is Number -> rawVersionCode.toLong()
+            else -> throw IllegalArgumentException("Field 'versionCode' must be a number, got: $rawVersionCode")
         }
         return RemoteUpdatePayload(
-            versionCode = snapshot.getLong("versionCode"),
+            versionCode = parsedVersionCode,
             versionName = snapshot.getString("versionName"),
             apkUrl = snapshot.getString("apkUrl"),
             sha256 = snapshot.getString("sha256"),
             releaseTitle = snapshot.getString("releaseTitle"),
             releaseNotes = snapshot.getString("releaseNotes"),
             publishedAt = snapshot.getString("publishedAt"),
-            sizeBytes = snapshot.getLong("sizeBytes")
+            sizeBytes = (snapshot.get("sizeBytes") as? Number)?.toLong()
         )
     }
 
@@ -231,6 +246,7 @@ class AppUpdateManager(
             val remoteVersionCodeLong = payload.versionCode
             if (remoteVersionCodeLong == null || remoteVersionCodeLong <= 0L) {
                 val errorMsg = "Missing or invalid versionCode in Firestore update configuration"
+                Log.e("AppUpdateManager", errorMsg)
                 _updateStatus.value = UpdateStatus.Error(errorMsg)
                 return@withContext Result.failure(IllegalArgumentException(errorMsg))
             }
@@ -238,6 +254,7 @@ class AppUpdateManager(
             val rawVersionName = payload.versionName?.trim().orEmpty()
             if (rawVersionName.isBlank()) {
                 val errorMsg = "Missing versionName in Firestore update configuration"
+                Log.e("AppUpdateManager", errorMsg)
                 _updateStatus.value = UpdateStatus.Error(errorMsg)
                 return@withContext Result.failure(IllegalArgumentException(errorMsg))
             }
@@ -245,6 +262,7 @@ class AppUpdateManager(
             val apkUrl = payload.apkUrl?.trim().orEmpty()
             if (!apkUrl.startsWith("https://", ignoreCase = true)) {
                 val errorMsg = "Invalid APK download URL: HTTPS is required"
+                Log.e("AppUpdateManager", errorMsg)
                 _updateStatus.value = UpdateStatus.Error(errorMsg)
                 return@withContext Result.failure(SecurityException(errorMsg))
             }
@@ -252,6 +270,7 @@ class AppUpdateManager(
             val resolvedSha256 = parseSha256Digest(payload.sha256)
             if (resolvedSha256 == null) {
                 val errorMsg = "Missing or invalid SHA-256 digest in Firestore update configuration"
+                Log.e("AppUpdateManager", errorMsg)
                 _updateStatus.value = UpdateStatus.Error(errorMsg)
                 return@withContext Result.failure(SecurityException(errorMsg))
             }
@@ -290,9 +309,11 @@ class AppUpdateManager(
             }
 
             Result.success(updateInfo)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Log.e("AppUpdateManager", "Failed to check for updates: ${e.message}", e)
             val detailedError = formatExceptionReason(e)
+            Log.e("AppUpdateManager", "Failed to check for updates: $detailedError", e)
             _updateStatus.value = UpdateStatus.Error(detailedError, e)
             Result.failure(e)
         }

@@ -126,7 +126,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = updateManager.checkForUpdate()
             result.onFailure { error ->
-                _snackbarEvent.emit("${curStrings().updateError}: ${resolveUpdateErrorDetail(error)}")
+                val detail = resolveUpdateErrorDetail(error)
+                android.util.Log.e("MainViewModel", "Manual update check failed: $detail", error)
+                _snackbarEvent.emit(detail)
             }
         }
     }
@@ -146,10 +148,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             currentStatus.info.sha256 ?: currentStatus.info.asset.sha256
                         )
                         installResult.onFailure { error ->
-                            _snackbarEvent.emit("${curStrings().updateError}: ${resolveUpdateErrorDetail(error)}")
+                            val detail = resolveUpdateErrorDetail(error)
+                            android.util.Log.e("MainViewModel", "Update install failed: $detail", error)
+                            _snackbarEvent.emit(detail)
                         }
                     }.onFailure { error ->
-                        _snackbarEvent.emit("${curStrings().updateError}: ${resolveUpdateErrorDetail(error)}")
+                        val detail = resolveUpdateErrorDetail(error)
+                        android.util.Log.e("MainViewModel", "Update download failed: $detail", error)
+                        _snackbarEvent.emit(detail)
                     }
                 }
                 is UpdateStatus.Downloaded -> {
@@ -158,7 +164,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         currentStatus.info.sha256 ?: currentStatus.info.asset.sha256
                     )
                     installResult.onFailure { error ->
-                        _snackbarEvent.emit("${curStrings().updateError}: ${resolveUpdateErrorDetail(error)}")
+                        val detail = resolveUpdateErrorDetail(error)
+                        android.util.Log.e("MainViewModel", "Update install failed: $detail", error)
+                        _snackbarEvent.emit(detail)
                     }
                 }
                 else -> {
