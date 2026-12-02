@@ -48,8 +48,8 @@ android {
     applicationId = "com.duyuni.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.4"
+    versionCode = 6
+    versionName = "1.5"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -258,7 +258,10 @@ abstract class RestoreDebugKeystoreTask : DefaultTask() {
 
 val restoreDebugKeystore = tasks.register<RestoreDebugKeystoreTask>("restoreDebugKeystore") {
   description = "Automatically restores debug.keystore from debug.keystore.base64 if SHA-1 matches expected value"
-  base64File.set(File(rootDir, "debug.keystore.base64"))
+  val b64 = File(rootDir, "debug.keystore.base64")
+  if (b64.exists()) {
+    base64File.set(b64)
+  }
   targetKeystoreFile.set(File(rootDir, "debug.keystore"))
   expectedSha1.set("B6:B9:D3:CA:1A:9C:15:BA:84:3E:4F:D3:3E:C9:45:D4:25:6E:68:7B")
 }
