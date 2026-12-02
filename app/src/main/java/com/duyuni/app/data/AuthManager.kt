@@ -2,11 +2,14 @@ package com.duyuni.app.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseApp
@@ -28,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.security.MessageDigest
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -105,6 +109,49 @@ class AuthManager(private val context: Context) {
             throw IllegalStateException("Missing default_web_client_id resource from google-services.json")
         }
         return clientId
+    }
+
+    private fun logAppSigningSha1(context: Context): String {
+        return try {
+            val packageManager = context.packageManager
+            val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val packageInfo = packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                val signingInfo = packageInfo.signingInfo
+                if (signingInfo?.hasMultipleSigners() == true) {
+                    signingInfo.apkContentsSigners
+                } else {
+                    signingInfo?.signingCertificateHistory
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNATURES
+                ).signatures
+            }
+
+            if (signatures.isNullOrEmpty()) {
+                Log.e("GoogleAuth", "Runtime APK SHA-1: No signing certificates found")
+                return "no-certificates"
+            }
+
+            val md = MessageDigest.getInstance("SHA-1")
+            val sha1List = signatures.map { sig ->
+                val digest = md.digest(sig.toByteArray())
+                val colonHex = digest.joinToString(":") { "%02X".format(it) }
+                val plainLowerHex = digest.joinToString("") { "%02x".format(it) }
+                "$colonHex ($plainLowerHex)"
+            }
+            val result = sha1List.joinToString("; ")
+            Log.i("GoogleAuth", "Runtime APK SHA-1: $result")
+            result
+        } catch (e: Exception) {
+            Log.e("GoogleAuth", "Failed to compute runtime APK SHA-1: ${e.message}", e)
+            "error:${e.message}"
+        }
     }
 
     fun cancelPendingEmailVerification() {
@@ -870,6 +917,7 @@ class AuthManager(private val context: Context) {
                     photoUri = cred.photoUrl
                 )
             } else {
+                val apkSha1 = logAppSigningSha1(activityContext)
                 val credentialManager = CredentialManager.create(activityContext)
                 val webClientId = getDefaultWebClientId(activityContext)
 
@@ -882,7 +930,13 @@ class AuthManager(private val context: Context) {
                     .addCredentialOption(googleIdOptionBuilder.build())
                     .build()
 
-                val response = credentialManager.getCredential(activityContext, request)
+                val response = try {
+                    credentialManager.getCredential(activityContext, request)
+                } catch (e: GetCredentialException) {
+                    val errorMsg = "GetCredentialException [${e::class.java.simpleName}]: ${e.type} - ${e.message} | APK SHA-1: $apkSha1"
+                    Log.e("GoogleAuth", "GetCredentialException: ${e.type} - ${e.message}", e)
+                    return Result.failure(Exception(errorMsg, e))
+                }
                 val credential = response.credential
 
                 if (credential !is CustomCredential ||

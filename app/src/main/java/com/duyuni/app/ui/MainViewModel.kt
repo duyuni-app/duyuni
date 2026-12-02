@@ -677,16 +677,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onComplete(true, null)
             } else {
                 val ex = res.exceptionOrNull()
-                val isCancelled = ex is androidx.credentials.exceptions.GetCredentialCancellationException ||
-                        ex?.message?.contains("إلغاء") == true
-                val errMsg = if (isCancelled) {
-                    curStrings().googleSignInCancelled
-                } else {
-                    ex?.localizedMessage ?: curStrings().googleSignInFailed
-                }
-                if (!isCancelled) {
-                    _snackbarEvent.emit(errMsg)
-                }
+                val errMsg = ex?.message?.takeIf { it.isNotBlank() }
+                    ?: ex?.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: curStrings().googleSignInFailed
+                android.util.Log.e("GoogleAuth", "Google Sign-In failed in MainViewModel: $errMsg", ex)
+                _snackbarEvent.emit(errMsg)
                 onComplete(false, errMsg)
             }
         }
