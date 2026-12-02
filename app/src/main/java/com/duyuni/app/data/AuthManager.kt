@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 import kotlin.coroutines.resume
@@ -103,12 +104,32 @@ class AuthManager(private val context: Context) {
 
     fun getPendingEmail(): String? = prefs.getString(KEY_PENDING_EMAIL, null)
 
-    private fun getDefaultWebClientId(context: Context): String {
-        val clientId = context.getString(R.string.default_web_client_id).trim()
-        if (clientId.isBlank()) {
-            throw IllegalStateException("Missing default_web_client_id resource from google-services.json")
+    private fun writeGoogleAuthErrorFile(context: Context, errorMessage: String) {
+        try {
+            File(context.getExternalFilesDir(null), "google_auth_error.txt").writeText(errorMessage)
+        } catch (fileEx: Exception) {
+            Log.e("GoogleAuth", "Failed to write google_auth_error.txt: ${fileEx.message}", fileEx)
         }
-        return clientId
+    }
+
+    private fun getDefaultWebClientId(context: Context): String {
+        return try {
+            val clientId = context.getString(R.string.default_web_client_id).trim()
+            if (clientId.isBlank()) {
+                throw IllegalStateException("Missing default_web_client_id resource from google-services.json")
+            }
+            clientId
+        } catch (e: Exception) {
+            val apkSha1 = logAppSigningSha1(context)
+            val errorMessage = buildString {
+                appendLine("Type: ${e::class.java.simpleName}")
+                appendLine("Message: ${e.message}")
+                appendLine("APK SHA-1: $apkSha1")
+            }
+            Log.e("GoogleAuth", errorMessage, e)
+            writeGoogleAuthErrorFile(context, errorMessage)
+            throw e
+        }
     }
 
     private fun logAppSigningSha1(context: Context): String {
@@ -933,9 +954,16 @@ class AuthManager(private val context: Context) {
                 val response = try {
                     credentialManager.getCredential(activityContext, request)
                 } catch (e: GetCredentialException) {
-                    val errorMsg = "GetCredentialException [${e::class.java.simpleName}]: ${e.type} - ${e.message} | APK SHA-1: $apkSha1"
-                    Log.e("GoogleAuth", "GetCredentialException: ${e.type} - ${e.message}", e)
-                    return Result.failure(Exception(errorMsg, e))
+                    val errorMessage = buildString {
+                        appendLine("Type: ${e::class.java.simpleName}")
+                        appendLine("CredentialType: ${e.type}")
+                        appendLine("Message: ${e.message}")
+                        appendLine("WebClientId: $webClientId")
+                        appendLine("APK SHA-1: $apkSha1")
+                    }
+                    Log.e("GoogleAuth", errorMessage, e)
+                    writeGoogleAuthErrorFile(activityContext, errorMessage)
+                    return Result.failure(Exception(errorMessage, e))
                 }
                 val credential = response.credential
 
