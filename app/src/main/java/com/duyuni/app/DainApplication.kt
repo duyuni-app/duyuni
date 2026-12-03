@@ -10,6 +10,7 @@ import com.duyuni.app.data.DebtRepository
 import com.duyuni.app.data.FirestoreSyncManager
 import com.duyuni.app.data.UpdatePostponeStore
 import com.duyuni.app.notifications.DebtReminderReceiver
+import com.google.firebase.firestore.FirebaseFirestore
 
 class DainApplication : Application() {
 
@@ -33,6 +34,12 @@ class DainApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+
+        if (BuildConfig.DEBUG) {
+            try {
+                FirebaseFirestore.setLoggingEnabled(true)
+            } catch (_: Exception) {}
+        }
 
         database = AppDatabase.getInstance(this)
         authManager = AuthManager(this)

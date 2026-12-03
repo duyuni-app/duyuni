@@ -16,6 +16,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +27,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.IOException
 import java.util.Date
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -54,9 +54,9 @@ internal interface SyncTransport {
     suspend fun fetchRemotePeople(userId: String, sinceServerTimeMs: Long = 0L): RemoteFetchResult<Person>
     suspend fun fetchRemoteTransactions(userId: String, sinceServerTimeMs: Long = 0L): RemoteFetchResult<DebtTransaction>
     suspend fun fetchRemoteRepayments(userId: String, sinceServerTimeMs: Long = 0L): RemoteFetchResult<Repayment>
-    suspend fun pushPeopleBatch(userId: String, people: List<Person>)
-    suspend fun pushTransactionsBatch(userId: String, transactions: List<DebtTransaction>)
-    suspend fun pushRepaymentsBatch(userId: String, repayments: List<Repayment>)
+    suspend fun pushPeopleBatch(userId: String, people: List<Person>): Boolean
+    suspend fun pushTransactionsBatch(userId: String, transactions: List<DebtTransaction>): Boolean
+    suspend fun pushRepaymentsBatch(userId: String, repayments: List<Repayment>): Boolean
 }
 
 class FirestoreSyncManager(
@@ -94,15 +94,27 @@ class FirestoreSyncManager(
     }
 
     internal fun clearSyncCursorForTesting(userId: String) {
-        syncPrefs.edit().remove(lastSyncKey(userId)).apply()
+        syncPrefs.edit()
+            .remove(lastSyncKey(userId))
+            .remove(initialDirtyBackfillKey(userId))
+            .apply()
+    }
+
+    private fun isInitialDirtyBackfillDone(userId: String): Boolean =
+        syncPrefs.getBoolean(initialDirtyBackfillKey(userId), false)
+
+    private fun setInitialDirtyBackfillDone(userId: String) {
+        syncPrefs.edit().putBoolean(initialDirtyBackfillKey(userId), true).apply()
     }
 
     private fun lastSyncKey(userId: String): String = "lastSyncServerTime_$userId"
 
+    private fun initialDirtyBackfillKey(userId: String): String = "initialDirtyBackfillDone_$userId"
+
     companion object {
         private const val PREFS_NAME = "sync_cursor_prefs"
-        private const val PUSH_BATCH_SIZE = 450
-        private const val BATCH_PUSH_TIMEOUT_MS = 30_000L
+        private const val PUSH_BATCH_SIZE = 150
+        private const val BATCH_PUSH_TIMEOUT_MS = 60_000L
     }
 
     private suspend fun <T> awaitTask(task: Task<T>): T = suspendCancellableCoroutine { cont ->
@@ -119,8 +131,7 @@ class FirestoreSyncManager(
                 ?: return false
             val network = cm.activeNetwork ?: return false
             val caps = cm.getNetworkCapabilities(network) ?: return false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         } catch (_: Exception) {
             false
         }
@@ -280,8 +291,8 @@ class FirestoreSyncManager(
             return RemoteFetchResult(items = items, maxServerUpdatedAtMs = maxServerUpdatedAt)
         }
 
-        override suspend fun pushPeopleBatch(userId: String, people: List<Person>) {
-            if (people.isEmpty()) return
+        override suspend fun pushPeopleBatch(userId: String, people: List<Person>): Boolean {
+            if (people.isEmpty()) return true
             val batch = db.batch()
             val collectionRef = db.collection("users").document(userId).collection("people")
             for (person in people) {
@@ -300,13 +311,18 @@ class FirestoreSyncManager(
                 )
                 batch.set(collectionRef.document(person.id), data, SetOptions.merge())
             }
-            withTimeoutOrNull(BATCH_PUSH_TIMEOUT_MS) {
+            val committed = withTimeoutOrNull(BATCH_PUSH_TIMEOUT_MS) {
                 awaitTask(batch.commit())
-            } ?: throw IOException("Timed out pushing people batch (${people.size} items)")
+                true
+            } ?: false
+            if (!committed) {
+                Log.w("FirestoreSyncManager", "Timed out committing people batch (${people.size} items); leaving isDirty = 1.")
+            }
+            return committed
         }
 
-        override suspend fun pushTransactionsBatch(userId: String, transactions: List<DebtTransaction>) {
-            if (transactions.isEmpty()) return
+        override suspend fun pushTransactionsBatch(userId: String, transactions: List<DebtTransaction>): Boolean {
+            if (transactions.isEmpty()) return true
             val batch = db.batch()
             val collectionRef = db.collection("users").document(userId).collection("transactions")
             for (transaction in transactions) {
@@ -329,13 +345,18 @@ class FirestoreSyncManager(
                 )
                 batch.set(collectionRef.document(transaction.id), data, SetOptions.merge())
             }
-            withTimeoutOrNull(BATCH_PUSH_TIMEOUT_MS) {
+            val committed = withTimeoutOrNull(BATCH_PUSH_TIMEOUT_MS) {
                 awaitTask(batch.commit())
-            } ?: throw IOException("Timed out pushing transactions batch (${transactions.size} items)")
+                true
+            } ?: false
+            if (!committed) {
+                Log.w("FirestoreSyncManager", "Timed out committing transactions batch (${transactions.size} items); leaving isDirty = 1.")
+            }
+            return committed
         }
 
-        override suspend fun pushRepaymentsBatch(userId: String, repayments: List<Repayment>) {
-            if (repayments.isEmpty()) return
+        override suspend fun pushRepaymentsBatch(userId: String, repayments: List<Repayment>): Boolean {
+            if (repayments.isEmpty()) return true
             val batch = db.batch()
             val collectionRef = db.collection("users").document(userId).collection("repayments")
             for (repayment in repayments) {
@@ -354,9 +375,14 @@ class FirestoreSyncManager(
                 )
                 batch.set(collectionRef.document(repayment.id), data, SetOptions.merge())
             }
-            withTimeoutOrNull(BATCH_PUSH_TIMEOUT_MS) {
+            val committed = withTimeoutOrNull(BATCH_PUSH_TIMEOUT_MS) {
                 awaitTask(batch.commit())
-            } ?: throw IOException("Timed out pushing repayments batch (${repayments.size} items)")
+                true
+            } ?: false
+            if (!committed) {
+                Log.w("FirestoreSyncManager", "Timed out committing repayments batch (${repayments.size} items); leaving isDirty = 1.")
+            }
+            return committed
         }
     }
 
@@ -447,8 +473,37 @@ class FirestoreSyncManager(
                         (remote.updatedAt == local.updatedAt && remote.isDeleted && !local.isDeleted)
                 }
 
-                // 5. APPLY REMOTE WINNERS ATOMICALLY (with isDirty = false so they are not re-pushed)
-                if (peopleToSaveLocally.isNotEmpty() || txsToSaveLocally.isNotEmpty() || repaymentsToSaveLocally.isNotEmpty()) {
+                // On first full sync (cursor == 0L), mark pre-v5 local records missing remotely as isDirty = 1 once
+                val shouldBackfillPreMigration = lastSyncServerTime == 0L && !isInitialDirtyBackfillDone(userId)
+                val missingPersonIds = if (shouldBackfillPreMigration) {
+                    val remotePersonIds = remotePeople.mapTo(HashSet()) { it.id }
+                    localPeopleMap.values
+                        .filter { !it.isDirty && it.id !in remotePersonIds }
+                        .map { it.id }
+                } else {
+                    emptyList()
+                }
+                val missingTxIds = if (shouldBackfillPreMigration) {
+                    val remoteTxIds = remoteTxs.mapTo(HashSet()) { it.id }
+                    localTxsMap.values
+                        .filter { !it.isDirty && it.id !in remoteTxIds }
+                        .map { it.id }
+                } else {
+                    emptyList()
+                }
+                val missingRepaymentIds = if (shouldBackfillPreMigration) {
+                    val remoteRepaymentIds = remoteRepayments.mapTo(HashSet()) { it.id }
+                    localRepaymentsMap.values
+                        .filter { !it.isDirty && it.id !in remoteRepaymentIds }
+                        .map { it.id }
+                } else {
+                    emptyList()
+                }
+
+                // 5. APPLY REMOTE WINNERS & FIRST-SYNC DIRTY BACKFILL ATOMICALLY
+                if (peopleToSaveLocally.isNotEmpty() || txsToSaveLocally.isNotEmpty() || repaymentsToSaveLocally.isNotEmpty() ||
+                    missingPersonIds.isNotEmpty() || missingTxIds.isNotEmpty() || missingRepaymentIds.isNotEmpty()
+                ) {
                     appDb.withTransaction {
                         if (peopleToSaveLocally.isNotEmpty()) {
                             personDao.insertSyncedPeople(peopleToSaveLocally)
@@ -459,31 +514,78 @@ class FirestoreSyncManager(
                         if (repaymentsToSaveLocally.isNotEmpty()) {
                             repaymentDao.insertSyncedRepayments(repaymentsToSaveLocally)
                         }
+                        for (chunk in missingPersonIds.chunked(PUSH_BATCH_SIZE)) {
+                            personDao.markPeopleDirty(chunk)
+                        }
+                        for (chunk in missingTxIds.chunked(PUSH_BATCH_SIZE)) {
+                            txDao.markTransactionsDirty(chunk)
+                        }
+                        for (chunk in missingRepaymentIds.chunked(PUSH_BATCH_SIZE)) {
+                            repaymentDao.markRepaymentsDirty(chunk)
+                        }
                     }
                 }
+                if (shouldBackfillPreMigration) {
+                    setInitialDirtyBackfillDone(userId)
+                }
 
-                // 6. BATCH PUSH DIRTY LOCAL RECORDS (CHUNKS OF <= 450) AND MARK CLEAN ATOMICALLY
+                // 6. RESILIENT BATCH PUSH (CHUNKS OF <= 150); ABORT PUSH PHASE IMMEDIATELY ON TIMEOUT
                 val dirtyPeople = personDao.getDirtyPeople(userId)
                 val dirtyTxs = txDao.getDirtyTransactions(userId)
                 val dirtyRepayments = repaymentDao.getDirtyRepayments(userId)
 
-                for (chunk in dirtyPeople.chunked(PUSH_BATCH_SIZE)) {
-                    transport.pushPeopleBatch(userId, chunk)
-                    appDb.withTransaction {
-                        personDao.markPeopleClean(chunk.map { it.id })
+                var pushTimedOut = false
+                try {
+                    for (chunk in dirtyPeople.chunked(PUSH_BATCH_SIZE)) {
+                        val committed = transport.pushPeopleBatch(userId, chunk)
+                        if (!committed) {
+                            pushTimedOut = true
+                            break
+                        }
+                        appDb.withTransaction {
+                            personDao.markPeopleClean(chunk.map { it.id })
+                        }
                     }
+                    if (!pushTimedOut) {
+                        for (chunk in dirtyTxs.chunked(PUSH_BATCH_SIZE)) {
+                            val committed = transport.pushTransactionsBatch(userId, chunk)
+                            if (!committed) {
+                                pushTimedOut = true
+                                break
+                            }
+                            appDb.withTransaction {
+                                txDao.markTransactionsClean(chunk.map { it.id })
+                            }
+                        }
+                    }
+                    if (!pushTimedOut) {
+                        for (chunk in dirtyRepayments.chunked(PUSH_BATCH_SIZE)) {
+                            val committed = transport.pushRepaymentsBatch(userId, chunk)
+                            if (!committed) {
+                                pushTimedOut = true
+                                break
+                            }
+                            appDb.withTransaction {
+                                repaymentDao.markRepaymentsClean(chunk.map { it.id })
+                            }
+                        }
+                    }
+                } catch (e: FirebaseFirestoreException) {
+                    Log.e("FirestoreSyncManager", "Push failed with Firestore code=${e.code}: ${e.message}", e)
+                    throw e
+                } catch (e: Exception) {
+                    Log.e("FirestoreSyncManager", "Push batch failed: ${e.message}", e)
+                    throw e
                 }
-                for (chunk in dirtyTxs.chunked(PUSH_BATCH_SIZE)) {
-                    transport.pushTransactionsBatch(userId, chunk)
-                    appDb.withTransaction {
-                        txDao.markTransactionsClean(chunk.map { it.id })
-                    }
-                }
-                for (chunk in dirtyRepayments.chunked(PUSH_BATCH_SIZE)) {
-                    transport.pushRepaymentsBatch(userId, chunk)
-                    appDb.withTransaction {
-                        repaymentDao.markRepaymentsClean(chunk.map { it.id })
-                    }
+
+                if (pushTimedOut) {
+                    Log.w("FirestoreSyncManager", "Push phase timed out; aborting remaining pushes with dirty items preserved.")
+                    _syncState.value = SyncState(
+                        status = SyncStatus.LOCAL_ONLY,
+                        lastSyncTime = _syncState.value.lastSyncTime,
+                        message = "Sync deferred (network timeout)"
+                    )
+                    return@withLock
                 }
 
                 // 7. ADVANCE SYNC CURSOR ONLY AFTER PULL & BATCH PUSHES BOTH SUCCEED
@@ -502,8 +604,15 @@ class FirestoreSyncManager(
                     lastSyncTime = TrustedClock.now(context),
                     message = "Cloud Synced"
                 )
+            } catch (e: FirebaseFirestoreException) {
+                Log.e("FirestoreSyncManager", "Sync failed (code=${e.code}): ${e.message}", e)
+                _syncState.value = SyncState(
+                    status = SyncStatus.ERROR,
+                    lastSyncTime = _syncState.value.lastSyncTime,
+                    message = "Sync failed (${e.code}): ${e.localizedMessage ?: "Offline"}"
+                )
             } catch (e: Exception) {
-                Log.e("FirestoreSyncManager", "Sync failed: ${e.message}")
+                Log.e("FirestoreSyncManager", "Sync failed: ${e.message}", e)
                 _syncState.value = SyncState(
                     status = SyncStatus.ERROR,
                     lastSyncTime = _syncState.value.lastSyncTime,

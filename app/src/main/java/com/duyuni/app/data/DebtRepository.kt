@@ -18,6 +18,8 @@ import com.duyuni.app.util.TrustedClock
 import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -34,8 +36,20 @@ class DebtRepository(
     private val personDao = appDb.personDao()
     private val txDao = appDb.transactionDao()
     private val repaymentDao = appDb.repaymentDao()
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val syncTriggerChannel = Channel<String>(Channel.CONFLATED)
     private val writeMutex = Mutex()
+
+    init {
+        scope.launch {
+            for (userId in syncTriggerChannel) {
+                try {
+                    // If user is logged into Firebase, syncUserData will push/pull
+                    syncManager.syncUserData(userId, isLocalOnly = false)
+                } catch (_: Exception) {}
+            }
+        }
+    }
 
     fun getPeopleWithBalances(userId: String): Flow<List<PersonWithBalance>> {
         return combine(
@@ -558,11 +572,6 @@ class DebtRepository(
     }
 
     fun triggerSync(userId: String) {
-        scope.launch {
-            try {
-                // If user is logged into Firebase, syncUserData will push/pull
-                syncManager.syncUserData(userId, isLocalOnly = false)
-            } catch (_: Exception) {}
-        }
+        syncTriggerChannel.trySend(userId)
     }
 }
