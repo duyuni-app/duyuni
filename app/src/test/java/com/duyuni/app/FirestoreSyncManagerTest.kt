@@ -15,6 +15,9 @@ import com.duyuni.app.model.Person
 import com.duyuni.app.model.Repayment
 import com.duyuni.app.model.TransactionType
 import com.duyuni.app.util.TrustedClock
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -26,6 +29,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -46,10 +50,16 @@ class FirestoreSyncManagerTest {
         val pushedPeople = mutableListOf<Person>()
         val pushedTransactions = mutableListOf<DebtTransaction>()
         val pushedRepayments = mutableListOf<Repayment>()
+        val pushedPeopleBatchSizes = mutableListOf<Int>()
+        val pushedTransactionsBatchSizes = mutableListOf<Int>()
+        val pushedRepaymentsBatchSizes = mutableListOf<Int>()
         val sincePeopleHistory = mutableListOf<Long>()
         val sinceTransactionsHistory = mutableListOf<Long>()
         val sinceRepaymentsHistory = mutableListOf<Long>()
         var failPushForId: String? = null
+        var fetchDelayMs: Long = 0L
+        val concurrentSyncCount = AtomicInteger(0)
+        var maxObservedConcurrentSync = 0
         var fetchCalled = false
 
         override suspend fun fetchServerTimeMillis(userId: String): Long? {
@@ -60,11 +70,18 @@ class FirestoreSyncManagerTest {
             userId: String,
             sinceServerTimeMs: Long
         ): RemoteFetchResult<Person> {
-            fetchCalled = true
-            sincePeopleHistory.add(sinceServerTimeMs)
-            val filtered = filterIncremental(remotePeople, { it.id }, sinceServerTimeMs)
-            val maxTime = filtered.mapNotNull { remoteServerTimes[it.id] }.maxOrNull() ?: 0L
-            return RemoteFetchResult(filtered, maxTime)
+            val active = concurrentSyncCount.incrementAndGet()
+            if (active > maxObservedConcurrentSync) maxObservedConcurrentSync = active
+            try {
+                if (fetchDelayMs > 0L) delay(fetchDelayMs)
+                fetchCalled = true
+                sincePeopleHistory.add(sinceServerTimeMs)
+                val filtered = filterIncremental(remotePeople, { it.id }, sinceServerTimeMs)
+                val maxTime = filtered.mapNotNull { remoteServerTimes[it.id] }.maxOrNull() ?: 0L
+                return RemoteFetchResult(filtered, maxTime)
+            } finally {
+                concurrentSyncCount.decrementAndGet()
+            }
         }
 
         override suspend fun fetchRemoteTransactions(
@@ -101,19 +118,25 @@ class FirestoreSyncManagerTest {
             }
         }
 
-        override suspend fun pushPerson(userId: String, person: Person) {
-            if (failPushForId == person.id) throw IOException("Simulated push failure for ${person.id}")
-            pushedPeople.add(person)
+        override suspend fun pushPeopleBatch(userId: String, people: List<Person>) {
+            val failing = people.firstOrNull { it.id == failPushForId }
+            if (failing != null) throw IOException("Simulated batch push failure for ${failing.id}")
+            pushedPeopleBatchSizes.add(people.size)
+            pushedPeople.addAll(people)
         }
 
-        override suspend fun pushTransaction(userId: String, transaction: DebtTransaction) {
-            if (failPushForId == transaction.id) throw IOException("Simulated push failure for ${transaction.id}")
-            pushedTransactions.add(transaction)
+        override suspend fun pushTransactionsBatch(userId: String, transactions: List<DebtTransaction>) {
+            val failing = transactions.firstOrNull { it.id == failPushForId }
+            if (failing != null) throw IOException("Simulated batch push failure for ${failing.id}")
+            pushedTransactionsBatchSizes.add(transactions.size)
+            pushedTransactions.addAll(transactions)
         }
 
-        override suspend fun pushRepayment(userId: String, repayment: Repayment) {
-            if (failPushForId == repayment.id) throw IOException("Simulated push failure for ${repayment.id}")
-            pushedRepayments.add(repayment)
+        override suspend fun pushRepaymentsBatch(userId: String, repayments: List<Repayment>) {
+            val failing = repayments.firstOrNull { it.id == failPushForId }
+            if (failing != null) throw IOException("Simulated batch push failure for ${failing.id}")
+            pushedRepaymentsBatchSizes.add(repayments.size)
+            pushedRepayments.addAll(repayments)
         }
     }
 
@@ -549,7 +572,8 @@ class FirestoreSyncManagerTest {
     @Test
     fun syncUserData_pushFailureAndOfflinePreserveDirtyFlagsAndSyncCursor() = runBlocking {
         val userId = "user_dirty_failure"
-        val repo = DebtRepository(context, db, syncManager)
+        val offlineSyncManager = FirestoreSyncManager(context, db)
+        val repo = DebtRepository(context, db, offlineSyncManager)
 
         // Write offline / local-only -> records remain dirty
         val createdPerson = repo.addPerson(userId, "Salim", "", "", "").getOrThrow()
@@ -598,5 +622,78 @@ class FirestoreSyncManagerTest {
         assertEquals(listOf(tx.id), fakeTransport.pushedTransactions.map { it.id })
         assertTrue(db.transactionDao().getDirtyTransactions(userId).isEmpty())
         assertEquals(9000L, syncManager.getLastSyncServerTime(userId))
+    }
+
+    @Test
+    fun syncUserData_chunksDirtyItemsInto450BatchesAndMarksEachCommittedChunkClean() = runBlocking {
+        val userId = "user_batch_450"
+        val people = (0 until 500).map { idx ->
+            Person(
+                id = "p_%03d".format(idx),
+                userId = userId,
+                firstName = "Customer $idx",
+                updatedAt = 1000L + idx
+            )
+        }
+        db.personDao().insertPeople(people)
+
+        // Fail on an item in the second chunk (index >= 450)
+        fakeTransport.failPushForId = "p_475"
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.ERROR, syncManager.syncState.value.status)
+        // First batch of 450 committed and marked clean; remaining 50 stay dirty
+        assertEquals(listOf(450), fakeTransport.pushedPeopleBatchSizes)
+        assertEquals(50, db.personDao().getDirtyPeople(userId).size)
+
+        // Retry after resolving error -> pushes only remaining 50 in a second batch
+        fakeTransport.failPushForId = null
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertEquals(listOf(450, 50), fakeTransport.pushedPeopleBatchSizes)
+        assertTrue(db.personDao().getDirtyPeople(userId).isEmpty())
+        assertEquals(500, fakeTransport.pushedPeople.size)
+    }
+
+    @Test
+    fun syncUserData_syncMutexSerializesConcurrentSyncsWithoutDoublePush() = runBlocking {
+        val userId = "user_mutex_1"
+        val p1 = Person(id = "p_mutex_1", userId = userId, firstName = "Concurrent", updatedAt = 3000L)
+        db.personDao().insertPerson(p1)
+        fakeTransport.fetchDelayMs = 80L
+
+        awaitAll(
+            async { syncManager.syncUserData(userId) },
+            async { syncManager.syncUserData(userId) }
+        )
+
+        assertEquals(1, fakeTransport.maxObservedConcurrentSync)
+        assertEquals(listOf("p_mutex_1"), fakeTransport.pushedPeople.map { it.id })
+        assertTrue(db.personDao().getDirtyPeople(userId).isEmpty())
+    }
+
+    @Test
+    fun syncUserData_calibratesTrustedClockFromPulledServerUpdatedAtWithoutPingWrite() = runBlocking {
+        val userId = "user_pull_clock"
+        val deviceClock2030 = 1_893_456_000_000L
+        val serverTime2026 = 1_796_000_000_000L
+        TrustedClock.systemTimeProvider = { deviceClock2030 }
+        fakeTransport.serverTimeMillis = null
+
+        val remotePerson = Person(
+            id = "p_server_ts",
+            userId = userId,
+            firstName = "Pulled User",
+            updatedAt = serverTime2026
+        )
+        fakeTransport.remotePeople = listOf(remotePerson)
+        fakeTransport.remoteServerTimes["p_server_ts"] = serverTime2026
+
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertEquals(serverTime2026, TrustedClock.now(context))
+        assertEquals(serverTime2026 - deviceClock2030, TrustedClock.getOffsetMs(context))
     }
 }
