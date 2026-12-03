@@ -14,6 +14,7 @@ import com.duyuni.app.model.TransactionType
 import com.duyuni.app.model.TransactionWithRepayments
 import com.duyuni.app.notifications.ReminderScheduler
 import com.duyuni.app.util.Formatters
+import com.duyuni.app.util.TrustedClock
 import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -219,12 +220,16 @@ class DebtRepository(
             }
         }
 
+        val now = TrustedClock.now(context)
         val person = Person(
             userId = userId,
             firstName = trimmedFirst,
             lastName = trimmedLast,
             phoneNumber = normalizedPhone,
-            notes = notes.trim()
+            notes = notes.trim(),
+            createdAt = now,
+            updatedAt = now,
+            isDirty = true
         )
         personDao.insertPerson(person)
 
@@ -242,7 +247,8 @@ class DebtRepository(
             lastName = person.lastName.trim(),
             phoneNumber = normalizedPhone,
             notes = person.notes.trim(),
-            updatedAt = System.currentTimeMillis()
+            updatedAt = TrustedClock.now(context),
+            isDirty = true
         )
         personDao.updatePerson(updated)
         triggerSync(userId)
@@ -255,7 +261,7 @@ class DebtRepository(
             for (tx in personTxs) {
                 ReminderScheduler.cancelReminder(context, tx.id)
             }
-            val now = System.currentTimeMillis()
+            val now = TrustedClock.now(context)
             appDb.withTransaction {
                 for (tx in personTxs) {
                     repaymentDao.markRepaymentsDeletedForTransaction(tx.id, now)
@@ -279,7 +285,7 @@ class DebtRepository(
             for (tx in targetTxs) {
                 ReminderScheduler.cancelReminder(context, tx.id)
             }
-            val now = System.currentTimeMillis()
+            val now = TrustedClock.now(context)
             appDb.withTransaction {
                 for (tx in targetTxs) {
                     repaymentDao.markRepaymentsDeletedForTransaction(tx.id, now)
@@ -300,7 +306,7 @@ class DebtRepository(
 
     suspend fun archivePerson(personId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            personDao.archivePerson(personId)
+            personDao.archivePerson(personId, TrustedClock.now(context))
             triggerSync(userId)
             Result.success(Unit)
         } catch (e: Exception) {
@@ -311,7 +317,7 @@ class DebtRepository(
 
     suspend fun restorePerson(personId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            personDao.restorePerson(personId)
+            personDao.restorePerson(personId, TrustedClock.now(context))
             triggerSync(userId)
             Result.success(Unit)
         } catch (e: Exception) {
@@ -323,7 +329,7 @@ class DebtRepository(
     suspend fun archivePeople(personIds: List<String>, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             if (personIds.isEmpty()) return@withContext Result.success(Unit)
-            personDao.archivePeople(personIds)
+            personDao.archivePeople(personIds, TrustedClock.now(context))
             triggerSync(userId)
             Result.success(Unit)
         } catch (e: Exception) {
@@ -335,7 +341,7 @@ class DebtRepository(
     suspend fun restorePeople(personIds: List<String>, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             if (personIds.isEmpty()) return@withContext Result.success(Unit)
-            personDao.restorePeople(personIds)
+            personDao.restorePeople(personIds, TrustedClock.now(context))
             triggerSync(userId)
             Result.success(Unit)
         } catch (e: Exception) {
@@ -363,6 +369,7 @@ class DebtRepository(
             return@withLock Result.failure(IllegalArgumentException("Please select a person."))
         }
 
+        val now = TrustedClock.now(context)
         val tx = DebtTransaction(
             userId = userId,
             personId = personId,
@@ -373,7 +380,10 @@ class DebtRepository(
             reminderDaysBefore = reminderDaysBefore,
             note = note.trim(),
             status = DebtStatus.ACTIVE,
-            currencyCode = currencyCode
+            createdAt = now,
+            updatedAt = now,
+            currencyCode = currencyCode,
+            isDirty = true
         )
         appDb.withTransaction {
             txDao.insertTransaction(tx)
@@ -416,7 +426,7 @@ class DebtRepository(
                 else -> DebtStatus.ACTIVE
             }
 
-            val now = System.currentTimeMillis()
+            val now = TrustedClock.now(context)
             val personChanged = existingTx != null && existingTx.personId != transaction.personId
             val hasMismatchedRepaymentPerson = existingRepayments.any { it.personId != transaction.personId }
             if (personChanged || hasMismatchedRepaymentPerson) {
@@ -430,7 +440,8 @@ class DebtRepository(
 
             val updated = transaction.copy(
                 status = newStatus,
-                updatedAt = now
+                updatedAt = now,
+                isDirty = true
             )
             txDao.updateTransaction(updated)
             Result.success(updated)
@@ -453,7 +464,7 @@ class DebtRepository(
     suspend fun deleteTransaction(transactionId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             ReminderScheduler.cancelReminder(context, transactionId)
-            val now = System.currentTimeMillis()
+            val now = TrustedClock.now(context)
             val updatedRows = appDb.withTransaction {
                 repaymentDao.markRepaymentsDeletedForTransaction(transactionId, now)
                 txDao.markTransactionDeleted(transactionId, now)
@@ -499,13 +510,17 @@ class DebtRepository(
                 )
             }
 
+            val now = TrustedClock.now(context)
             val repayment = Repayment(
                 userId = userId,
                 transactionId = transactionId,
                 personId = personId,
                 amount = amount,
                 repaymentDate = repaymentDate,
-                note = note.trim()
+                note = note.trim(),
+                createdAt = now,
+                updatedAt = now,
+                isDirty = true
             )
             repaymentDao.insertRepayment(repayment)
 
@@ -515,7 +530,8 @@ class DebtRepository(
 
             val updatedTx = tx.copy(
                 status = newStatus,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = now,
+                isDirty = true
             )
             txDao.updateTransaction(updatedTx)
 

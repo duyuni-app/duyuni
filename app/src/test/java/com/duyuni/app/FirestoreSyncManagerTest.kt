@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.duyuni.app.data.AppDatabase
+import com.duyuni.app.data.DebtRepository
 import com.duyuni.app.data.FirestoreSyncManager
+import com.duyuni.app.data.RemoteFetchResult
 import com.duyuni.app.data.SyncStatus
 import com.duyuni.app.data.SyncTransport
 import com.duyuni.app.model.DebtStatus
@@ -12,15 +14,18 @@ import com.duyuni.app.model.DebtTransaction
 import com.duyuni.app.model.Person
 import com.duyuni.app.model.Repayment
 import com.duyuni.app.model.TransactionType
+import com.duyuni.app.util.TrustedClock
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -32,39 +37,82 @@ class FirestoreSyncManagerTest {
     private lateinit var fakeTransport: FakeSyncTransport
 
     private class FakeSyncTransport(
+        var serverTimeMillis: Long? = null,
         var remotePeople: List<Person> = emptyList(),
         var remoteTransactions: List<DebtTransaction> = emptyList(),
         var remoteRepayments: List<Repayment> = emptyList()
     ) : SyncTransport {
+        val remoteServerTimes = mutableMapOf<String, Long>()
         val pushedPeople = mutableListOf<Person>()
         val pushedTransactions = mutableListOf<DebtTransaction>()
         val pushedRepayments = mutableListOf<Repayment>()
+        val sincePeopleHistory = mutableListOf<Long>()
+        val sinceTransactionsHistory = mutableListOf<Long>()
+        val sinceRepaymentsHistory = mutableListOf<Long>()
+        var failPushForId: String? = null
         var fetchCalled = false
 
-        override suspend fun fetchRemotePeople(userId: String): List<Person> {
-            fetchCalled = true
-            return remotePeople
+        override suspend fun fetchServerTimeMillis(userId: String): Long? {
+            return serverTimeMillis
         }
 
-        override suspend fun fetchRemoteTransactions(userId: String): List<DebtTransaction> {
+        override suspend fun fetchRemotePeople(
+            userId: String,
+            sinceServerTimeMs: Long
+        ): RemoteFetchResult<Person> {
             fetchCalled = true
-            return remoteTransactions
+            sincePeopleHistory.add(sinceServerTimeMs)
+            val filtered = filterIncremental(remotePeople, { it.id }, sinceServerTimeMs)
+            val maxTime = filtered.mapNotNull { remoteServerTimes[it.id] }.maxOrNull() ?: 0L
+            return RemoteFetchResult(filtered, maxTime)
         }
 
-        override suspend fun fetchRemoteRepayments(userId: String): List<Repayment> {
+        override suspend fun fetchRemoteTransactions(
+            userId: String,
+            sinceServerTimeMs: Long
+        ): RemoteFetchResult<DebtTransaction> {
             fetchCalled = true
-            return remoteRepayments
+            sinceTransactionsHistory.add(sinceServerTimeMs)
+            val filtered = filterIncremental(remoteTransactions, { it.id }, sinceServerTimeMs)
+            val maxTime = filtered.mapNotNull { remoteServerTimes[it.id] }.maxOrNull() ?: 0L
+            return RemoteFetchResult(filtered, maxTime)
+        }
+
+        override suspend fun fetchRemoteRepayments(
+            userId: String,
+            sinceServerTimeMs: Long
+        ): RemoteFetchResult<Repayment> {
+            fetchCalled = true
+            sinceRepaymentsHistory.add(sinceServerTimeMs)
+            val filtered = filterIncremental(remoteRepayments, { it.id }, sinceServerTimeMs)
+            val maxTime = filtered.mapNotNull { remoteServerTimes[it.id] }.maxOrNull() ?: 0L
+            return RemoteFetchResult(filtered, maxTime)
+        }
+
+        private fun <T> filterIncremental(
+            items: List<T>,
+            idOf: (T) -> String,
+            sinceServerTimeMs: Long
+        ): List<T> {
+            if (sinceServerTimeMs <= 0L) return items
+            return items.filter { item ->
+                val st = remoteServerTimes[idOf(item)]
+                st == null || st >= sinceServerTimeMs
+            }
         }
 
         override suspend fun pushPerson(userId: String, person: Person) {
+            if (failPushForId == person.id) throw IOException("Simulated push failure for ${person.id}")
             pushedPeople.add(person)
         }
 
         override suspend fun pushTransaction(userId: String, transaction: DebtTransaction) {
+            if (failPushForId == transaction.id) throw IOException("Simulated push failure for ${transaction.id}")
             pushedTransactions.add(transaction)
         }
 
         override suspend fun pushRepayment(userId: String, repayment: Repayment) {
+            if (failPushForId == repayment.id) throw IOException("Simulated push failure for ${repayment.id}")
             pushedRepayments.add(repayment)
         }
     }
@@ -72,6 +120,8 @@ class FirestoreSyncManagerTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        TrustedClock.clearForTesting(context)
+        context.getSharedPreferences("sync_cursor_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
@@ -83,6 +133,8 @@ class FirestoreSyncManagerTest {
 
     @After
     fun tearDown() {
+        TrustedClock.clearForTesting(context)
+        context.getSharedPreferences("sync_cursor_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         db.close()
     }
 
@@ -127,13 +179,15 @@ class FirestoreSyncManagerTest {
         val storedPerson = db.personDao().getAllPeopleListDirect(userId).single()
         assertEquals("Local Newer", storedPerson.firstName)
         assertEquals(5000L, storedPerson.updatedAt)
+        assertFalse(storedPerson.isDirty)
 
         val storedTx = db.transactionDao().getAllTransactionsListDirect(userId).single()
         assertEquals(2500.0, storedTx.amount, 0.001)
         assertEquals(6000L, storedTx.updatedAt)
+        assertFalse(storedTx.isDirty)
 
-        assertEquals(listOf(localPerson), fakeTransport.pushedPeople)
-        assertEquals(listOf(localTx), fakeTransport.pushedTransactions)
+        assertEquals(listOf(localPerson.copy(isDirty = true)), fakeTransport.pushedPeople)
+        assertEquals(listOf(localTx.copy(isDirty = true)), fakeTransport.pushedTransactions)
     }
 
     @Test
@@ -178,12 +232,15 @@ class FirestoreSyncManagerTest {
 
         val storedPerson = db.personDao().getAllPeopleListDirect(userId).single()
         assertEquals("New Remote", storedPerson.firstName)
+        assertFalse(storedPerson.isDirty)
         assertTrue(fakeTransport.pushedPeople.isEmpty())
 
         val storedTxs = db.transactionDao().getAllTransactionsListDirect(userId).associateBy { it.id }
         assertEquals(2, storedTxs.size)
         assertEquals(1200.0, storedTxs["t_remote_only"]!!.amount, 0.001)
-        assertEquals(listOf(localOnlyTx), fakeTransport.pushedTransactions)
+        assertFalse(storedTxs["t_remote_only"]!!.isDirty)
+        assertFalse(storedTxs["t_local_only"]!!.isDirty)
+        assertEquals(listOf(localOnlyTx.copy(isDirty = true)), fakeTransport.pushedTransactions)
     }
 
     @Test
@@ -206,12 +263,13 @@ class FirestoreSyncManagerTest {
 
         syncManager.syncUserData(userId)
 
-        // Active query must remain empty (not resurrected), tombstone kept & pushed
+        // Active query must remain empty (not resurrected), tombstone kept & pushed, dirty cleared
         assertTrue(db.personDao().getPeopleListDirect(userId).isEmpty())
         val allPeople = db.personDao().getAllPeopleListDirect(userId)
         assertEquals(1, allPeople.size)
         assertTrue(allPeople.single().isDeleted)
-        assertEquals(listOf(deletedLocalPerson), fakeTransport.pushedPeople)
+        assertFalse(allPeople.single().isDirty)
+        assertEquals(listOf(deletedLocalPerson.copy(isDirty = true)), fakeTransport.pushedPeople)
     }
 
     @Test
@@ -246,7 +304,8 @@ class FirestoreSyncManagerTest {
             createdAt = 3000L
         )
 
-        db.repaymentDao().insertRepayment(localRepayment)
+        // r_existing is already clean/synced locally; r_local_only is a new unsynced local write
+        db.repaymentDao().insertSyncedRepayments(listOf(localRepayment))
         db.repaymentDao().insertRepayment(localOnlyRepayment)
         fakeTransport.remoteRepayments = listOf(remoteDuplicateRepayment, remoteMissingRepayment)
 
@@ -256,7 +315,9 @@ class FirestoreSyncManagerTest {
         assertEquals(3, storedRepayments.size)
         assertEquals("Keep Local", storedRepayments["r_existing"]?.note)
         assertEquals("From Remote", storedRepayments["r_remote_new"]?.note)
-        assertEquals(listOf(localOnlyRepayment), fakeTransport.pushedRepayments)
+        assertFalse(storedRepayments["r_remote_new"]!!.isDirty)
+        assertFalse(storedRepayments["r_local_only"]!!.isDirty)
+        assertEquals(listOf(localOnlyRepayment.copy(isDirty = true)), fakeTransport.pushedRepayments)
     }
 
     @Test
@@ -268,5 +329,274 @@ class FirestoreSyncManagerTest {
         syncManager.syncUserData("user_1", isLocalOnly = true)
         assertEquals(SyncStatus.LOCAL_ONLY, syncManager.syncState.value.status)
         assertTrue(!fakeTransport.fetchCalled)
+    }
+
+    @Test
+    fun syncUserData_repaymentsUseLwwAndPreferTombstonesOnEqualTimestamp() = runBlocking {
+        val userId = "user_sync_5"
+        // 1. Newer remote repayment overwrites older local repayment
+        val localStale = Repayment(
+            id = "r_remote_wins",
+            userId = userId,
+            transactionId = "tx1",
+            personId = "p1",
+            amount = 100.0,
+            createdAt = 1000L,
+            updatedAt = 2000L,
+            isDeleted = false
+        )
+        val remoteNewer = localStale.copy(
+            personId = "p2",
+            updatedAt = 5000L
+        )
+
+        // 2. Newer local tombstone overwrites active older remote and pushes isDeleted = true
+        val localDeletedNewer = Repayment(
+            id = "r_local_deleted",
+            userId = userId,
+            transactionId = "tx1",
+            personId = "p1",
+            amount = 200.0,
+            createdAt = 1000L,
+            updatedAt = 7000L,
+            isDeleted = true
+        )
+        val remoteActiveOlder = localDeletedNewer.copy(
+            updatedAt = 3000L,
+            isDeleted = false
+        )
+
+        // 3. Equal timestamp: remote deleted beats active local
+        val localActiveEqual = Repayment(
+            id = "r_equal_remote_del",
+            userId = userId,
+            transactionId = "tx1",
+            personId = "p1",
+            amount = 300.0,
+            createdAt = 1000L,
+            updatedAt = 4000L,
+            isDeleted = false
+        )
+        val remoteDeletedEqual = localActiveEqual.copy(isDeleted = true)
+
+        // 4. Equal timestamp: local deleted beats active remote and is pushed
+        val localDeletedEqual = Repayment(
+            id = "r_equal_local_del",
+            userId = userId,
+            transactionId = "tx1",
+            personId = "p1",
+            amount = 400.0,
+            createdAt = 1000L,
+            updatedAt = 4000L,
+            isDeleted = true
+        )
+        val remoteActiveEqual = localDeletedEqual.copy(isDeleted = false)
+
+        db.repaymentDao().insertRepayments(
+            listOf(localStale, localDeletedNewer, localActiveEqual, localDeletedEqual)
+        )
+        fakeTransport.remoteRepayments = listOf(
+            remoteNewer,
+            remoteActiveOlder,
+            remoteDeletedEqual,
+            remoteActiveEqual
+        )
+
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+
+        // Active query only sees r_remote_wins (now reassigned to p2)
+        val activeRepayments = db.repaymentDao().getRepaymentsListDirect(userId)
+        assertEquals(1, activeRepayments.size)
+        assertEquals("r_remote_wins", activeRepayments.single().id)
+        assertEquals("p2", activeRepayments.single().personId)
+
+        // All tombstones preserved in DB and clean after sync
+        val allRepayments = db.repaymentDao().getAllRepaymentsListDirect(userId).associateBy { it.id }
+        assertTrue(allRepayments["r_local_deleted"]!!.isDeleted)
+        assertTrue(allRepayments["r_equal_remote_del"]!!.isDeleted)
+        assertTrue(allRepayments["r_equal_local_del"]!!.isDeleted)
+        assertTrue(db.repaymentDao().getDirtyRepayments(userId).isEmpty())
+
+        // Pushed items are localDeletedNewer and localDeletedEqual (both with isDeleted = true)
+        assertEquals(
+            setOf("r_local_deleted", "r_equal_local_del"),
+            fakeTransport.pushedRepayments.map { it.id }.toSet()
+        )
+        assertTrue(fakeTransport.pushedRepayments.all { it.isDeleted })
+    }
+
+    @Test
+    fun trustedClock_fallsBackOfflineAndCorrectsSkewedDeviceClock() = runBlocking {
+        // Offline / uncalibrated fallback returns system clock
+        TrustedClock.systemTimeProvider = { 1_796_000_000_000L }
+        assertEquals(1_796_000_000_000L, TrustedClock.now(context))
+
+        // Device clock skewed far into future (year 2030), server is 2026
+        val deviceClock2030 = 1_893_456_000_000L
+        val serverTime2026 = 1_796_000_000_000L
+        TrustedClock.systemTimeProvider = { deviceClock2030 }
+        fakeTransport.serverTimeMillis = serverTime2026
+
+        syncManager.syncUserData("user_clock_1")
+
+        // TrustedClock must now return 2026 server time despite 2030 device clock
+        assertEquals(serverTime2026, TrustedClock.now(context))
+        assertEquals(serverTime2026 - deviceClock2030, TrustedClock.getOffsetMs(context))
+
+        // Repository writes must use TrustedClock.now(context) rather than raw 2030 clock
+        val repo = DebtRepository(context, db, syncManager)
+        val created = repo.addPerson("user_clock_1", "Youssef", "", "", "").getOrThrow()
+        assertEquals(serverTime2026, created.updatedAt)
+    }
+
+    @Test
+    fun syncUserData_clampsFutureRemoteTimestampsSoRogueClockCannotHijackLww() = runBlocking {
+        val userId = "user_clock_2"
+        val currentServerTime = 1_000_000_000L
+        val rogueFuture2030 = 1_893_456_000_000L
+
+        TrustedClock.systemTimeProvider = { currentServerTime }
+        fakeTransport.serverTimeMillis = currentServerTime
+
+        // Local person was legitimately updated 10 seconds after server time (within 5 min skew tolerance)
+        val localPerson = Person(
+            id = "p_shared_clock",
+            userId = userId,
+            firstName = "Trusted Local",
+            updatedAt = currentServerTime + 10_000L
+        )
+        // Rogue remote person claims year 2030
+        val rogueRemotePerson = localPerson.copy(
+            firstName = "Rogue 2030",
+            updatedAt = rogueFuture2030
+        )
+        // Rogue remote-only transaction claiming year 2030
+        val rogueRemoteOnlyTx = DebtTransaction(
+            id = "tx_rogue_only",
+            userId = userId,
+            personId = "p_shared_clock",
+            type = TransactionType.LENT,
+            amount = 500.0,
+            updatedAt = rogueFuture2030
+        )
+
+        db.personDao().insertPerson(localPerson)
+        fakeTransport.remotePeople = listOf(rogueRemotePerson)
+        fakeTransport.remoteTransactions = listOf(rogueRemoteOnlyTx)
+
+        syncManager.syncUserData(userId)
+
+        // Rogue remote person was clamped to currentServerTime, so local (+10s) wins and is preserved
+        val storedPerson = db.personDao().getAllPeopleListDirect(userId).single()
+        assertEquals("Trusted Local", storedPerson.firstName)
+        assertEquals(listOf(localPerson.copy(isDirty = true)), fakeTransport.pushedPeople)
+
+        // Rogue remote-only transaction is saved locally with timestamp clamped to currentServerTime (not 2030)
+        val storedTx = db.transactionDao().getAllTransactionsListDirect(userId).single()
+        assertEquals(currentServerTime, storedTx.updatedAt)
+    }
+
+    @Test
+    fun syncUserData_incrementalPullUsesServerCursorAndOnlyPushesDirtyItems() = runBlocking {
+        val userId = "user_inc_1"
+        val pOld = Person(id = "p_old", userId = userId, firstName = "Old Remote", updatedAt = 5000L)
+        val txOld = DebtTransaction(
+            id = "tx_old",
+            userId = userId,
+            personId = "p_old",
+            type = TransactionType.LENT,
+            amount = 300.0,
+            updatedAt = 6000L
+        )
+        val pLocal = Person(id = "p_local", userId = userId, firstName = "Dirty Local", updatedAt = 4000L)
+        db.personDao().insertPerson(pLocal)
+
+        fakeTransport.remotePeople = listOf(pOld)
+        fakeTransport.remoteTransactions = listOf(txOld)
+        fakeTransport.remoteServerTimes["p_old"] = 5000L
+        fakeTransport.remoteServerTimes["tx_old"] = 6000L
+
+        // First sync: sinceServerTimeMs == 0L, pushes dirty p_local and saves cursor = 6000L
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertEquals(listOf(0L), fakeTransport.sincePeopleHistory)
+        assertEquals(listOf("p_local"), fakeTransport.pushedPeople.map { it.id })
+        assertTrue(db.personDao().getDirtyPeople(userId).isEmpty())
+        assertEquals(6000L, syncManager.getLastSyncServerTime(userId))
+
+        // Add a newer remote doc and clear push log without touching local data
+        fakeTransport.pushedPeople.clear()
+        val pNew = Person(id = "p_new", userId = userId, firstName = "Incremental New", updatedAt = 8000L)
+        fakeTransport.remotePeople = listOf(pOld, pNew)
+        fakeTransport.remoteServerTimes["p_new"] = 8000L
+
+        // Second sync: pulls with cursor = 6000L (skips p_old), pushes NOTHING because local rows are clean
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertEquals(listOf(0L, 6000L), fakeTransport.sincePeopleHistory)
+        assertTrue(fakeTransport.pushedPeople.isEmpty())
+        assertEquals(8000L, syncManager.getLastSyncServerTime(userId))
+
+        val storedPeople = db.personDao().getAllPeopleListDirect(userId).associateBy { it.id }
+        assertTrue(storedPeople.containsKey("p_new"))
+        assertFalse(storedPeople["p_new"]!!.isDirty)
+    }
+
+    @Test
+    fun syncUserData_pushFailureAndOfflinePreserveDirtyFlagsAndSyncCursor() = runBlocking {
+        val userId = "user_dirty_failure"
+        val repo = DebtRepository(context, db, syncManager)
+
+        // Write offline / local-only -> records remain dirty
+        val createdPerson = repo.addPerson(userId, "Salim", "", "", "").getOrThrow()
+        assertEquals(listOf(createdPerson.id), db.personDao().getDirtyPeople(userId).map { it.id })
+
+        syncManager.syncUserData(userId, isLocalOnly = true)
+        assertEquals(SyncStatus.LOCAL_ONLY, syncManager.syncState.value.status)
+        assertEquals(listOf(createdPerson.id), db.personDao().getDirtyPeople(userId).map { it.id })
+
+        val tx = repo.addTransaction(
+            userId = userId,
+            personId = createdPerson.id,
+            personName = createdPerson.fullName,
+            type = TransactionType.LENT,
+            amount = 450.0,
+            transactionDate = 2000L,
+            dueDate = null,
+            reminderDaysBefore = null,
+            note = "Test"
+        ).getOrThrow()
+
+        // Remote doc exists at serverTime = 9000L, but pushing tx fails mid-sync
+        fakeTransport.remotePeople = listOf(
+            Person(id = "p_remote", userId = userId, firstName = "Remote", updatedAt = 9000L)
+        )
+        fakeTransport.remoteServerTimes["p_remote"] = 9000L
+        fakeTransport.failPushForId = tx.id
+
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.ERROR, syncManager.syncState.value.status)
+        // createdPerson was pushed and marked clean; tx failed so it stays dirty; cursor stays 0L
+        assertTrue(db.personDao().getDirtyPeople(userId).isEmpty())
+        assertEquals(listOf(tx.id), db.transactionDao().getDirtyTransactions(userId).map { it.id })
+        assertEquals(0L, syncManager.getLastSyncServerTime(userId))
+
+        // Retry with failure cleared -> pushes remaining dirty tx, marks clean, advances cursor to 9000L
+        fakeTransport.failPushForId = null
+        fakeTransport.pushedPeople.clear()
+        fakeTransport.pushedTransactions.clear()
+
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertTrue(fakeTransport.pushedPeople.isEmpty())
+        assertEquals(listOf(tx.id), fakeTransport.pushedTransactions.map { it.id })
+        assertTrue(db.transactionDao().getDirtyTransactions(userId).isEmpty())
+        assertEquals(9000L, syncManager.getLastSyncServerTime(userId))
     }
 }

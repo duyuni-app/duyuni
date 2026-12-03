@@ -52,6 +52,9 @@ android {
     versionName = "2.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    if (!file("${project.projectDir}/google-services.json").exists()) {
+      resValue("string", "default_web_client_id", "")
+    }
   }
 
   signingConfigs {
@@ -91,6 +94,7 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    resValues = true
   }
   testOptions {
     unitTests {

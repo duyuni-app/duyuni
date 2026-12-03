@@ -28,22 +28,40 @@ interface TransactionDao {
     @Query("SELECT * FROM debt_transactions WHERE userId = :userId AND isDeleted = 0 AND dueDate IS NOT NULL AND reminderDaysBefore IS NOT NULL")
     suspend fun getTransactionsWithReminderDirect(userId: String): List<DebtTransaction>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertTransaction(transaction: DebtTransaction)
+    @Query("SELECT * FROM debt_transactions WHERE userId = :userId AND isDirty = 1")
+    suspend fun getDirtyTransactions(userId: String): List<DebtTransaction>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertTransactions(transactions: List<DebtTransaction>)
+    suspend fun insertTransactionRaw(transaction: DebtTransaction)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTransactionsRaw(transactions: List<DebtTransaction>)
 
     @Update
-    suspend fun updateTransaction(transaction: DebtTransaction)
+    suspend fun updateTransactionRaw(transaction: DebtTransaction)
 
-    @Query("UPDATE debt_transactions SET isDeleted = 1, updatedAt = :timestamp WHERE id = :id AND isDeleted = 0")
+    suspend fun insertTransaction(transaction: DebtTransaction) =
+        insertTransactionRaw(transaction.copy(isDirty = true))
+
+    suspend fun insertTransactions(transactions: List<DebtTransaction>) =
+        insertTransactionsRaw(transactions.map { it.copy(isDirty = true) })
+
+    suspend fun insertSyncedTransactions(transactions: List<DebtTransaction>) =
+        insertTransactionsRaw(transactions.map { it.copy(isDirty = false) })
+
+    suspend fun updateTransaction(transaction: DebtTransaction) =
+        updateTransactionRaw(transaction.copy(isDirty = true))
+
+    @Query("UPDATE debt_transactions SET isDirty = 0 WHERE id = :id")
+    suspend fun markTransactionClean(id: String)
+
+    @Query("UPDATE debt_transactions SET isDeleted = 1, updatedAt = :timestamp, isDirty = 1 WHERE id = :id AND isDeleted = 0")
     suspend fun markTransactionDeleted(id: String, timestamp: Long = System.currentTimeMillis()): Int
 
-    @Query("UPDATE debt_transactions SET isDeleted = 1, updatedAt = :timestamp WHERE personId = :personId AND isDeleted = 0")
+    @Query("UPDATE debt_transactions SET isDeleted = 1, updatedAt = :timestamp, isDirty = 1 WHERE personId = :personId AND isDeleted = 0")
     suspend fun markTransactionsDeletedForPerson(personId: String, timestamp: Long = System.currentTimeMillis()): Int
 
-    @Query("UPDATE debt_transactions SET isDeleted = 1, updatedAt = :timestamp WHERE personId IN (:personIds) AND isDeleted = 0")
+    @Query("UPDATE debt_transactions SET isDeleted = 1, updatedAt = :timestamp, isDirty = 1 WHERE personId IN (:personIds) AND isDeleted = 0")
     suspend fun markTransactionsDeletedForPeople(personIds: List<String>, timestamp: Long = System.currentTimeMillis()): Int
 
     @Query("DELETE FROM debt_transactions WHERE id = :id")

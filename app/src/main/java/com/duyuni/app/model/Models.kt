@@ -38,7 +38,8 @@ data class Person(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val isDeleted: Boolean = false,
-    val isArchived: Boolean = false
+    val isArchived: Boolean = false,
+    val isDirty: Boolean = false
 ) {
     val fullName: String
         get() = if (lastName.isBlank()) firstName.trim() else "$firstName $lastName".trim()
@@ -62,7 +63,8 @@ data class DebtTransaction(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
     val isDeleted: Boolean = false,
-    val currencyCode: String = "DZD"
+    val currencyCode: String = "DZD",
+    val isDirty: Boolean = false
 )
 
 @Entity(
@@ -79,7 +81,8 @@ data class Repayment(
     val note: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    val isDirty: Boolean = false
 )
 
 data class TransactionWithRepayments(

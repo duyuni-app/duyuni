@@ -1,6 +1,8 @@
 package com.duyuni.app.data
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import androidx.room.withTransaction
 import com.duyuni.app.model.DebtStatus
@@ -8,16 +10,23 @@ import com.duyuni.app.model.DebtTransaction
 import com.duyuni.app.model.Person
 import com.duyuni.app.model.Repayment
 import com.duyuni.app.model.TransactionType
+import com.duyuni.app.util.TrustedClock
 import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.util.Date
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -34,10 +43,16 @@ data class SyncState(
     val message: String = "Offline"
 )
 
+internal data class RemoteFetchResult<T>(
+    val items: List<T>,
+    val maxServerUpdatedAtMs: Long = 0L
+)
+
 internal interface SyncTransport {
-    suspend fun fetchRemotePeople(userId: String): List<Person>
-    suspend fun fetchRemoteTransactions(userId: String): List<DebtTransaction>
-    suspend fun fetchRemoteRepayments(userId: String): List<Repayment>
+    suspend fun fetchServerTimeMillis(userId: String): Long? = null
+    suspend fun fetchRemotePeople(userId: String, sinceServerTimeMs: Long = 0L): RemoteFetchResult<Person>
+    suspend fun fetchRemoteTransactions(userId: String, sinceServerTimeMs: Long = 0L): RemoteFetchResult<DebtTransaction>
+    suspend fun fetchRemoteRepayments(userId: String, sinceServerTimeMs: Long = 0L): RemoteFetchResult<Repayment>
     suspend fun pushPerson(userId: String, person: Person)
     suspend fun pushTransaction(userId: String, transaction: DebtTransaction)
     suspend fun pushRepayment(userId: String, repayment: Repayment)
@@ -49,6 +64,10 @@ class FirestoreSyncManager(
 ) {
     private val _syncState = MutableStateFlow(SyncState())
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
+
+    private val syncPrefs by lazy {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     private var firestore: FirebaseFirestore? = null
 
@@ -64,6 +83,24 @@ class FirestoreSyncManager(
         }
     }
 
+    internal fun getLastSyncServerTime(userId: String): Long =
+        syncPrefs.getLong(lastSyncKey(userId), 0L)
+
+    private fun saveLastSyncServerTime(userId: String, serverTimeMs: Long) {
+        syncPrefs.edit().putLong(lastSyncKey(userId), serverTimeMs).apply()
+    }
+
+    internal fun clearSyncCursorForTesting(userId: String) {
+        syncPrefs.edit().remove(lastSyncKey(userId)).apply()
+    }
+
+    private fun lastSyncKey(userId: String): String = "lastSyncServerTime_$userId"
+
+    companion object {
+        private const val PREFS_NAME = "sync_cursor_prefs"
+        private const val PUSH_TIMEOUT_MS = 15_000L
+    }
+
     private suspend fun <T> awaitTask(task: Task<T>): T = suspendCancellableCoroutine { cont ->
         task.addOnSuccessListener { result ->
             if (cont.isActive) cont.resume(result)
@@ -72,13 +109,64 @@ class FirestoreSyncManager(
         }
     }
 
+    private fun isNetworkConnected(): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun createFirestoreTransport(db: FirebaseFirestore): SyncTransport = object : SyncTransport {
-        override suspend fun fetchRemotePeople(userId: String): List<Person> {
-            val querySnapshot = awaitTask(
-                db.collection("users").document(userId).collection("people").get()
-            )
-            return querySnapshot.documents.mapNotNull { doc ->
+        override suspend fun fetchServerTimeMillis(userId: String): Long? {
+            if (!isNetworkConnected()) return null
+            return try {
+                withTimeoutOrNull(3_000L) {
+                    val clockRef = db.collection("users").document(userId)
+                        .collection("sync_meta").document("clock")
+                    awaitTask(clockRef.set(mapOf("serverTime" to FieldValue.serverTimestamp())))
+                    val snap = awaitTask(clockRef.get(Source.SERVER))
+                    snap.getTimestamp("serverTime")?.toDate()?.time
+                }
+            } catch (e: Exception) {
+                Log.w("FirestoreSyncManager", "Could not fetch Firestore server time: ${e.message}")
+                null
+            }
+        }
+
+        override suspend fun fetchRemotePeople(
+            userId: String,
+            sinceServerTimeMs: Long
+        ): RemoteFetchResult<Person> {
+            val collectionRef = db.collection("users").document(userId).collection("people")
+            val query = if (sinceServerTimeMs > 0L) {
+                collectionRef.whereGreaterThanOrEqualTo(
+                    "serverUpdatedAt",
+                    Timestamp(Date(sinceServerTimeMs))
+                )
+            } else {
+                collectionRef
+            }
+            val querySnapshot = awaitTask(query.get())
+            val currentServerTime = TrustedClock.now(context)
+            var maxServerUpdatedAt = 0L
+            val items = querySnapshot.documents.mapNotNull { doc ->
                 try {
+                    val createdAt = doc.getLong("createdAt") ?: currentServerTime
+                    val rawUpdatedAt = doc.getLong("updatedAt") ?: doc.getLong("createdAt") ?: 0L
+                    val remoteServerUpdatedAt = doc.getTimestamp("serverUpdatedAt")?.toDate()?.time
+                    if (remoteServerUpdatedAt != null && remoteServerUpdatedAt > maxServerUpdatedAt) {
+                        maxServerUpdatedAt = remoteServerUpdatedAt
+                    }
+                    val sanitizedUpdatedAt = TrustedClock.sanitizeRemoteTimestamp(
+                        remoteUpdatedAt = rawUpdatedAt,
+                        currentServerTimeMs = currentServerTime,
+                        remoteServerUpdatedAtMs = remoteServerUpdatedAt
+                    )
                     Person(
                         id = doc.getString("id") ?: doc.id,
                         userId = doc.getString("userId") ?: userId,
@@ -86,23 +174,48 @@ class FirestoreSyncManager(
                         lastName = doc.getString("lastName") ?: "",
                         phoneNumber = doc.getString("phoneNumber") ?: "",
                         notes = doc.getString("notes") ?: "",
-                        createdAt = doc.getLong("createdAt") ?: System.currentTimeMillis(),
-                        updatedAt = doc.getLong("updatedAt") ?: doc.getLong("createdAt") ?: 0L,
+                        createdAt = createdAt,
+                        updatedAt = sanitizedUpdatedAt,
                         isDeleted = doc.getBoolean("isDeleted") ?: false,
-                        isArchived = doc.getBoolean("isArchived") ?: false
+                        isArchived = doc.getBoolean("isArchived") ?: false,
+                        isDirty = false
                     )
                 } catch (_: Exception) {
                     null
                 }
             }
+            return RemoteFetchResult(items = items, maxServerUpdatedAtMs = maxServerUpdatedAt)
         }
 
-        override suspend fun fetchRemoteTransactions(userId: String): List<DebtTransaction> {
-            val querySnapshot = awaitTask(
-                db.collection("users").document(userId).collection("transactions").get()
-            )
-            return querySnapshot.documents.mapNotNull { doc ->
+        override suspend fun fetchRemoteTransactions(
+            userId: String,
+            sinceServerTimeMs: Long
+        ): RemoteFetchResult<DebtTransaction> {
+            val collectionRef = db.collection("users").document(userId).collection("transactions")
+            val query = if (sinceServerTimeMs > 0L) {
+                collectionRef.whereGreaterThanOrEqualTo(
+                    "serverUpdatedAt",
+                    Timestamp(Date(sinceServerTimeMs))
+                )
+            } else {
+                collectionRef
+            }
+            val querySnapshot = awaitTask(query.get())
+            val currentServerTime = TrustedClock.now(context)
+            var maxServerUpdatedAt = 0L
+            val items = querySnapshot.documents.mapNotNull { doc ->
                 try {
+                    val createdAt = doc.getLong("createdAt") ?: currentServerTime
+                    val rawUpdatedAt = doc.getLong("updatedAt") ?: doc.getLong("createdAt") ?: 0L
+                    val remoteServerUpdatedAt = doc.getTimestamp("serverUpdatedAt")?.toDate()?.time
+                    if (remoteServerUpdatedAt != null && remoteServerUpdatedAt > maxServerUpdatedAt) {
+                        maxServerUpdatedAt = remoteServerUpdatedAt
+                    }
+                    val sanitizedUpdatedAt = TrustedClock.sanitizeRemoteTimestamp(
+                        remoteUpdatedAt = rawUpdatedAt,
+                        currentServerTimeMs = currentServerTime,
+                        remoteServerUpdatedAtMs = remoteServerUpdatedAt
+                    )
                     DebtTransaction(
                         id = doc.getString("id") ?: doc.id,
                         userId = doc.getString("userId") ?: userId,
@@ -110,41 +223,70 @@ class FirestoreSyncManager(
                         type = TransactionType.valueOf(doc.getString("type") ?: "LENT"),
                         amount = doc.getDouble("amount") ?: 0.0,
                         currencyCode = doc.getString("currencyCode") ?: "DZD",
-                        transactionDate = doc.getLong("transactionDate") ?: System.currentTimeMillis(),
+                        transactionDate = doc.getLong("transactionDate") ?: currentServerTime,
                         dueDate = doc.getLong("dueDate"),
                         note = doc.getString("note") ?: "",
                         status = DebtStatus.valueOf(doc.getString("status") ?: "ACTIVE"),
                         reminderDaysBefore = doc.getLong("reminderDaysBefore")?.toInt(),
-                        createdAt = doc.getLong("createdAt") ?: System.currentTimeMillis(),
-                        updatedAt = doc.getLong("updatedAt") ?: doc.getLong("createdAt") ?: 0L,
-                        isDeleted = doc.getBoolean("isDeleted") ?: false
+                        createdAt = createdAt,
+                        updatedAt = sanitizedUpdatedAt,
+                        isDeleted = doc.getBoolean("isDeleted") ?: false,
+                        isDirty = false
                     )
                 } catch (_: Exception) {
                     null
                 }
             }
+            return RemoteFetchResult(items = items, maxServerUpdatedAtMs = maxServerUpdatedAt)
         }
 
-        override suspend fun fetchRemoteRepayments(userId: String): List<Repayment> {
-            val querySnapshot = awaitTask(
-                db.collection("users").document(userId).collection("repayments").get()
-            )
-            return querySnapshot.documents.mapNotNull { doc ->
+        override suspend fun fetchRemoteRepayments(
+            userId: String,
+            sinceServerTimeMs: Long
+        ): RemoteFetchResult<Repayment> {
+            val collectionRef = db.collection("users").document(userId).collection("repayments")
+            val query = if (sinceServerTimeMs > 0L) {
+                collectionRef.whereGreaterThanOrEqualTo(
+                    "serverUpdatedAt",
+                    Timestamp(Date(sinceServerTimeMs))
+                )
+            } else {
+                collectionRef
+            }
+            val querySnapshot = awaitTask(query.get())
+            val currentServerTime = TrustedClock.now(context)
+            var maxServerUpdatedAt = 0L
+            val items = querySnapshot.documents.mapNotNull { doc ->
                 try {
+                    val createdAt = doc.getLong("createdAt") ?: currentServerTime
+                    val rawUpdatedAt = doc.getLong("updatedAt") ?: doc.getLong("createdAt") ?: 0L
+                    val remoteServerUpdatedAt = doc.getTimestamp("serverUpdatedAt")?.toDate()?.time
+                    if (remoteServerUpdatedAt != null && remoteServerUpdatedAt > maxServerUpdatedAt) {
+                        maxServerUpdatedAt = remoteServerUpdatedAt
+                    }
+                    val sanitizedUpdatedAt = TrustedClock.sanitizeRemoteTimestamp(
+                        remoteUpdatedAt = rawUpdatedAt,
+                        currentServerTimeMs = currentServerTime,
+                        remoteServerUpdatedAtMs = remoteServerUpdatedAt
+                    )
                     Repayment(
                         id = doc.getString("id") ?: doc.id,
                         userId = doc.getString("userId") ?: userId,
                         transactionId = doc.getString("transactionId") ?: "",
                         personId = doc.getString("personId") ?: "",
                         amount = doc.getDouble("amount") ?: 0.0,
-                        repaymentDate = doc.getLong("repaymentDate") ?: System.currentTimeMillis(),
+                        repaymentDate = doc.getLong("repaymentDate") ?: currentServerTime,
                         note = doc.getString("note") ?: "",
-                        createdAt = doc.getLong("createdAt") ?: System.currentTimeMillis()
+                        createdAt = createdAt,
+                        updatedAt = sanitizedUpdatedAt,
+                        isDeleted = doc.getBoolean("isDeleted") ?: false,
+                        isDirty = false
                     )
                 } catch (_: Exception) {
                     null
                 }
             }
+            return RemoteFetchResult(items = items, maxServerUpdatedAtMs = maxServerUpdatedAt)
         }
 
         override suspend fun pushPerson(userId: String, person: Person) {
@@ -157,14 +299,17 @@ class FirestoreSyncManager(
                 "notes" to person.notes,
                 "createdAt" to person.createdAt,
                 "updatedAt" to person.updatedAt,
+                "serverUpdatedAt" to FieldValue.serverTimestamp(),
                 "isDeleted" to person.isDeleted,
                 "isArchived" to person.isArchived
             )
-            awaitTask(
-                db.collection("users").document(userId)
-                    .collection("people").document(person.id)
-                    .set(data, SetOptions.merge())
-            )
+            withTimeoutOrNull(PUSH_TIMEOUT_MS) {
+                awaitTask(
+                    db.collection("users").document(userId)
+                        .collection("people").document(person.id)
+                        .set(data, SetOptions.merge())
+                )
+            } ?: throw IOException("Timed out pushing person ${person.id}")
         }
 
         override suspend fun pushTransaction(userId: String, transaction: DebtTransaction) {
@@ -182,13 +327,16 @@ class FirestoreSyncManager(
                 "reminderDaysBefore" to transaction.reminderDaysBefore,
                 "createdAt" to transaction.createdAt,
                 "updatedAt" to transaction.updatedAt,
+                "serverUpdatedAt" to FieldValue.serverTimestamp(),
                 "isDeleted" to transaction.isDeleted
             )
-            awaitTask(
-                db.collection("users").document(userId)
-                    .collection("transactions").document(transaction.id)
-                    .set(data, SetOptions.merge())
-            )
+            withTimeoutOrNull(PUSH_TIMEOUT_MS) {
+                awaitTask(
+                    db.collection("users").document(userId)
+                        .collection("transactions").document(transaction.id)
+                        .set(data, SetOptions.merge())
+                )
+            } ?: throw IOException("Timed out pushing transaction ${transaction.id}")
         }
 
         override suspend fun pushRepayment(userId: String, repayment: Repayment) {
@@ -200,21 +348,28 @@ class FirestoreSyncManager(
                 "amount" to repayment.amount,
                 "repaymentDate" to repayment.repaymentDate,
                 "note" to repayment.note,
-                "createdAt" to repayment.createdAt
+                "createdAt" to repayment.createdAt,
+                "updatedAt" to repayment.updatedAt,
+                "serverUpdatedAt" to FieldValue.serverTimestamp(),
+                "isDeleted" to repayment.isDeleted
             )
-            awaitTask(
-                db.collection("users").document(userId)
-                    .collection("repayments").document(repayment.id)
-                    .set(data, SetOptions.merge())
-            )
+            withTimeoutOrNull(PUSH_TIMEOUT_MS) {
+                awaitTask(
+                    db.collection("users").document(userId)
+                        .collection("repayments").document(repayment.id)
+                        .set(data, SetOptions.merge())
+                )
+            } ?: throw IOException("Timed out pushing repayment ${repayment.id}")
         }
     }
 
     suspend fun syncUserData(userId: String, isLocalOnly: Boolean = false) = withContext(Dispatchers.IO) {
         val transport = testTransport ?: firestore?.let { createFirestoreTransport(it) }
-        if (isLocalOnly || transport == null || userId == "guest") {
+        val isOfflineRealTransport = testTransport == null && !isNetworkConnected()
+        if (isLocalOnly || transport == null || userId == "guest" || isOfflineRealTransport) {
             _syncState.value = SyncState(
                 status = SyncStatus.LOCAL_ONLY,
+                lastSyncTime = _syncState.value.lastSyncTime,
                 message = "Offline"
             )
             return@withContext
@@ -230,122 +385,121 @@ class FirestoreSyncManager(
             val txDao = appDb.transactionDao()
             val repaymentDao = appDb.repaymentDao()
 
-            // 1. FETCH REMOTE DATA FIRST
-            val remotePeople = transport.fetchRemotePeople(userId)
-            val remoteTxs = transport.fetchRemoteTransactions(userId)
-            val remoteRepayments = transport.fetchRemoteRepayments(userId)
+            // 0. CALIBRATE TRUSTED CLOCK AGAINST FIRESTORE SERVER TIME (WHEN ONLINE)
+            val pingStart = TrustedClock.systemTimeProvider()
+            val serverTimeMs = transport.fetchServerTimeMillis(userId)
+            val pingEnd = TrustedClock.systemTimeProvider()
+            if (serverTimeMs != null && serverTimeMs > 0L) {
+                val localMidpoint = pingStart + (pingEnd - pingStart) / 2L
+                TrustedClock.updateFromServerTime(context, serverTimeMs, localMidpoint)
+            }
+            val currentServerTime = TrustedClock.now(context)
 
-            // 2. LOAD LOCAL STATE (including soft-deleted rows for People and Transactions)
-            val localPeople = personDao.getAllPeopleListDirect(userId)
-            val localTxs = txDao.getAllTransactionsListDirect(userId)
-            val localRepayments = repaymentDao.getRepaymentsListDirect(userId)
+            // 1. INCREMENTAL PULL USING LAST SYNC SERVER CURSOR AND SANITIZE TIMESTAMPS
+            val lastSyncServerTime = getLastSyncServerTime(userId)
+            val remotePeopleRes = transport.fetchRemotePeople(userId, lastSyncServerTime)
+            val remoteTxsRes = transport.fetchRemoteTransactions(userId, lastSyncServerTime)
+            val remoteRepaymentsRes = transport.fetchRemoteRepayments(userId, lastSyncServerTime)
 
-            val localPeopleMap = localPeople.associateBy { it.id }
-            val localTxsMap = localTxs.associateBy { it.id }
-            val localRepaymentIds = localRepayments.mapTo(HashSet()) { it.id }
+            val remotePeople = remotePeopleRes.items.map { remote ->
+                val sanitized = TrustedClock.sanitizeRemoteTimestamp(remote.updatedAt, currentServerTime)
+                remote.copy(updatedAt = sanitized, isDirty = false)
+            }
+            val remoteTxs = remoteTxsRes.items.map { remote ->
+                val sanitized = TrustedClock.sanitizeRemoteTimestamp(remote.updatedAt, currentServerTime)
+                remote.copy(updatedAt = sanitized, isDirty = false)
+            }
+            val remoteRepayments = remoteRepaymentsRes.items.map { remote ->
+                val sanitized = TrustedClock.sanitizeRemoteTimestamp(remote.updatedAt, currentServerTime)
+                remote.copy(updatedAt = sanitized, isDirty = false)
+            }
 
-            val remotePeopleMap = remotePeople.associateBy { it.id }
-            val remoteTxsMap = remoteTxs.associateBy { it.id }
-            val remoteRepaymentIds = remoteRepayments.mapTo(HashSet()) { it.id }
+            // 2. LOAD LOCAL STATE TO COMPARE AGAINST PULLED CHANGES (INCLUDING SOFT-DELETED ITEMS)
+            val localPeopleMap = personDao.getAllPeopleListDirect(userId).associateBy { it.id }
+            val localTxsMap = txDao.getAllTransactionsListDirect(userId).associateBy { it.id }
+            val localRepaymentsMap = repaymentDao.getAllRepaymentsListDirect(userId).associateBy { it.id }
 
-            // 3. PULL-COMPARE-MERGE (Last-Write-Wins via updatedAt)
+            // 3. PULL-COMPARE-MERGE (Last-Write-Wins via updatedAt; on equal timestamp prefer isDeleted = true)
             val peopleToSaveLocally = remotePeople.filter { remote ->
                 val local = localPeopleMap[remote.id]
-                local == null || remote.updatedAt > local.updatedAt
+                local == null ||
+                    remote.updatedAt > local.updatedAt ||
+                    (remote.updatedAt == local.updatedAt && remote.isDeleted && !local.isDeleted)
             }
-            val peopleToPushRemote = localPeople.filter { local ->
-                val remote = remotePeopleMap[local.id]
-                remote == null || local.updatedAt > remote.updatedAt
-            }
-
             val txsToSaveLocally = remoteTxs.filter { remote ->
                 val local = localTxsMap[remote.id]
-                local == null || remote.updatedAt > local.updatedAt
+                local == null ||
+                    remote.updatedAt > local.updatedAt ||
+                    (remote.updatedAt == local.updatedAt && remote.isDeleted && !local.isDeleted)
             }
-            val txsToPushRemote = localTxs.filter { local ->
-                val remote = remoteTxsMap[local.id]
-                remote == null || local.updatedAt > remote.updatedAt
+            val repaymentsToSaveLocally = remoteRepayments.filter { remote ->
+                val local = localRepaymentsMap[remote.id]
+                local == null ||
+                    remote.updatedAt > local.updatedAt ||
+                    (remote.updatedAt == local.updatedAt && remote.isDeleted && !local.isDeleted)
             }
 
-            // Repayments have no updatedAt; insert only if missing locally
-            val repaymentsToSaveLocally = remoteRepayments.filter { it.id !in localRepaymentIds }
-            val repaymentsToPushRemote = localRepayments.filter { it.id !in remoteRepaymentIds }
-
-            // 4. APPLY LOCAL ROOM WRITES ATOMICALLY
+            // 4. APPLY REMOTE WINNERS ATOMICALLY (with isDirty = false so they are not re-pushed)
             if (peopleToSaveLocally.isNotEmpty() || txsToSaveLocally.isNotEmpty() || repaymentsToSaveLocally.isNotEmpty()) {
                 appDb.withTransaction {
                     if (peopleToSaveLocally.isNotEmpty()) {
-                        personDao.insertPeople(peopleToSaveLocally)
+                        personDao.insertSyncedPeople(peopleToSaveLocally)
                     }
                     if (txsToSaveLocally.isNotEmpty()) {
-                        txDao.insertTransactions(txsToSaveLocally)
+                        txDao.insertSyncedTransactions(txsToSaveLocally)
                     }
                     if (repaymentsToSaveLocally.isNotEmpty()) {
-                        repaymentDao.insertRepayments(repaymentsToSaveLocally)
+                        repaymentDao.insertSyncedRepayments(repaymentsToSaveLocally)
                     }
                 }
             }
 
-            // 5. PUSH NEW OR NEWER LOCAL ITEMS TO FIRESTORE (AWAITED)
-            for (person in peopleToPushRemote) {
+            // 5. PUSH ONLY DIRTY LOCAL RECORDS AND MARK CLEAN UPON EACH SUCCESSFUL PUSH
+            val dirtyPeople = personDao.getDirtyPeople(userId)
+            val dirtyTxs = txDao.getDirtyTransactions(userId)
+            val dirtyRepayments = repaymentDao.getDirtyRepayments(userId)
+
+            for (person in dirtyPeople) {
                 transport.pushPerson(userId, person)
+                personDao.markPersonClean(person.id)
             }
-            for (tx in txsToPushRemote) {
+            for (tx in dirtyTxs) {
                 transport.pushTransaction(userId, tx)
+                txDao.markTransactionClean(tx.id)
             }
-            for (repayment in repaymentsToPushRemote) {
+            for (repayment in dirtyRepayments) {
                 transport.pushRepayment(userId, repayment)
+                repaymentDao.markRepaymentClean(repayment.id)
+            }
+
+            // 6. ADVANCE SYNC CURSOR ONLY AFTER PULL & PUSH BOTH SUCCEED
+            val maxReturnedServerTime = maxOf(
+                remotePeopleRes.maxServerUpdatedAtMs,
+                remoteTxsRes.maxServerUpdatedAtMs,
+                remoteRepaymentsRes.maxServerUpdatedAtMs
+            )
+            val nextSyncCursor = when {
+                maxReturnedServerTime > 0L -> maxReturnedServerTime
+                remotePeople.isEmpty() && remoteTxs.isEmpty() && remoteRepayments.isEmpty() &&
+                    serverTimeMs != null && serverTimeMs > 0L -> serverTimeMs
+                else -> 0L
+            }
+            if (nextSyncCursor > lastSyncServerTime) {
+                saveLastSyncServerTime(userId, nextSyncCursor)
             }
 
             _syncState.value = SyncState(
                 status = SyncStatus.SYNCED,
-                lastSyncTime = System.currentTimeMillis(),
+                lastSyncTime = TrustedClock.now(context),
                 message = "Cloud Synced"
             )
         } catch (e: Exception) {
             Log.e("FirestoreSyncManager", "Sync failed: ${e.message}")
             _syncState.value = SyncState(
                 status = SyncStatus.ERROR,
+                lastSyncTime = _syncState.value.lastSyncTime,
                 message = "Sync failed: ${e.localizedMessage ?: "Offline"}"
             )
-        }
-    }
-
-    suspend fun deleteTransactionRemote(userId: String, transactionId: String) = withContext(Dispatchers.IO) {
-        if (userId == "guest" || firestore == null) return@withContext
-        try {
-            val db = firestore ?: return@withContext
-            suspendCancellableCoroutine<Unit> { cont ->
-                db.collection("users").document(userId)
-                    .collection("transactions").document(transactionId)
-                    .delete()
-                    .addOnSuccessListener { if (cont.isActive) cont.resume(Unit) }
-                    .addOnFailureListener { e ->
-                        Log.w("FirestoreSyncManager", "Failed to delete remote transaction $transactionId: ${e.message}")
-                        if (cont.isActive) cont.resume(Unit)
-                    }
-            }
-        } catch (e: Exception) {
-            Log.w("FirestoreSyncManager", "Error deleting remote transaction: ${e.message}")
-        }
-    }
-
-    suspend fun deletePersonRemote(userId: String, personId: String) = withContext(Dispatchers.IO) {
-        if (userId == "guest" || firestore == null) return@withContext
-        try {
-            val db = firestore ?: return@withContext
-            suspendCancellableCoroutine<Unit> { cont ->
-                db.collection("users").document(userId)
-                    .collection("people").document(personId)
-                    .delete()
-                    .addOnSuccessListener { if (cont.isActive) cont.resume(Unit) }
-                    .addOnFailureListener { e ->
-                        Log.w("FirestoreSyncManager", "Failed to delete remote person $personId: ${e.message}")
-                        if (cont.isActive) cont.resume(Unit)
-                    }
-            }
-        } catch (e: Exception) {
-            Log.w("FirestoreSyncManager", "Error deleting remote person: ${e.message}")
         }
     }
 }

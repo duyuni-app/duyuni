@@ -274,7 +274,8 @@ class ExampleRobolectricTest {
       .addMigrations(
         com.duyuni.app.data.AppDatabase.MIGRATION_1_2,
         com.duyuni.app.data.AppDatabase.MIGRATION_2_3,
-        com.duyuni.app.data.AppDatabase.MIGRATION_3_4
+        com.duyuni.app.data.AppDatabase.MIGRATION_3_4,
+        com.duyuni.app.data.AppDatabase.MIGRATION_4_5
       )
       .build()
 
@@ -379,7 +380,8 @@ class ExampleRobolectricTest {
     val roomDb = androidx.room.Room.databaseBuilder(context, com.duyuni.app.data.AppDatabase::class.java, "test_migration_2_3.db")
       .addMigrations(
         com.duyuni.app.data.AppDatabase.MIGRATION_2_3,
-        com.duyuni.app.data.AppDatabase.MIGRATION_3_4
+        com.duyuni.app.data.AppDatabase.MIGRATION_3_4,
+        com.duyuni.app.data.AppDatabase.MIGRATION_4_5
       )
       .build()
 
@@ -486,7 +488,10 @@ class ExampleRobolectricTest {
     v3Db.close()
 
     val roomDb = androidx.room.Room.databaseBuilder(context, com.duyuni.app.data.AppDatabase::class.java, "test_migration_3_4.db")
-      .addMigrations(com.duyuni.app.data.AppDatabase.MIGRATION_3_4)
+      .addMigrations(
+        com.duyuni.app.data.AppDatabase.MIGRATION_3_4,
+        com.duyuni.app.data.AppDatabase.MIGRATION_4_5
+      )
       .build()
 
     kotlinx.coroutines.runBlocking {
@@ -502,6 +507,109 @@ class ExampleRobolectricTest {
       assertEquals(1, allRepayments.size)
       org.junit.Assert.assertTrue(allRepayments[0].isDeleted)
       assertEquals(999999L, allRepayments[0].updatedAt)
+    }
+
+    roomDb.close()
+    dbFile.delete()
+  }
+
+  @Test
+  fun `verify room migration 4 to 5 adds isDirty column to people transactions and repayments`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val dbFile = context.getDatabasePath("test_migration_4_5.db")
+    dbFile.delete()
+
+    val config = androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+      .name("test_migration_4_5.db")
+      .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(4) {
+        override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+          db.execSQL("""
+            CREATE TABLE IF NOT EXISTS `people` (
+              `id` TEXT NOT NULL,
+              `userId` TEXT NOT NULL,
+              `firstName` TEXT NOT NULL,
+              `lastName` TEXT NOT NULL,
+              `phoneNumber` TEXT NOT NULL,
+              `notes` TEXT NOT NULL,
+              `createdAt` INTEGER NOT NULL,
+              `updatedAt` INTEGER NOT NULL,
+              `isDeleted` INTEGER NOT NULL,
+              `isArchived` INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY(`id`)
+            )
+          """.trimIndent())
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_people_userId` ON `people` (`userId`)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_people_userId_phoneNumber` ON `people` (`userId`, `phoneNumber`)")
+          db.execSQL("""
+            CREATE TABLE IF NOT EXISTS `debt_transactions` (
+              `id` TEXT NOT NULL,
+              `userId` TEXT NOT NULL,
+              `personId` TEXT NOT NULL,
+              `type` TEXT NOT NULL,
+              `amount` REAL NOT NULL,
+              `transactionDate` INTEGER NOT NULL,
+              `dueDate` INTEGER,
+              `note` TEXT NOT NULL,
+              `status` TEXT NOT NULL,
+              `reminderDaysBefore` INTEGER,
+              `createdAt` INTEGER NOT NULL,
+              `updatedAt` INTEGER NOT NULL,
+              `isDeleted` INTEGER NOT NULL,
+              `currencyCode` TEXT NOT NULL DEFAULT 'DZD',
+              PRIMARY KEY(`id`)
+            )
+          """.trimIndent())
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_debt_transactions_userId` ON `debt_transactions` (`userId`)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_debt_transactions_personId` ON `debt_transactions` (`personId`)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_debt_transactions_dueDate` ON `debt_transactions` (`dueDate`)")
+          db.execSQL("""
+            CREATE TABLE IF NOT EXISTS `repayments` (
+              `id` TEXT NOT NULL,
+              `userId` TEXT NOT NULL,
+              `transactionId` TEXT NOT NULL,
+              `personId` TEXT NOT NULL,
+              `amount` REAL NOT NULL,
+              `repaymentDate` INTEGER NOT NULL,
+              `note` TEXT NOT NULL,
+              `createdAt` INTEGER NOT NULL,
+              `updatedAt` INTEGER NOT NULL DEFAULT 0,
+              `isDeleted` INTEGER NOT NULL DEFAULT 0,
+              PRIMARY KEY(`id`)
+            )
+          """.trimIndent())
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_repayments_userId` ON `repayments` (`userId`)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_repayments_transactionId` ON `repayments` (`transactionId`)")
+          db.execSQL("CREATE INDEX IF NOT EXISTS `index_repayments_personId` ON `repayments` (`personId`)")
+          db.execSQL("INSERT INTO people (id, userId, firstName, lastName, phoneNumber, notes, createdAt, updatedAt, isDeleted, isArchived) VALUES ('p1', 'u1', 'Karim', '', '', '', 1000, 1000, 0, 0)")
+          db.execSQL("INSERT INTO debt_transactions (id, userId, personId, type, amount, transactionDate, dueDate, note, status, reminderDaysBefore, createdAt, updatedAt, isDeleted, currencyCode) VALUES ('tx1', 'u1', 'p1', 'LENT', 500.0, 1000, null, '', 'ACTIVE', 3, 1000, 1000, 0, 'DZD')")
+          db.execSQL("INSERT INTO repayments (id, userId, transactionId, personId, amount, repaymentDate, note, createdAt, updatedAt, isDeleted) VALUES ('r1', 'u1', 'tx1', 'p1', 100.0, 2000, '', 2000, 2000, 0)")
+        }
+        override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+      })
+      .build()
+    val helper = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(config)
+    val v4Db = helper.writableDatabase
+    v4Db.close()
+
+    val roomDb = androidx.room.Room.databaseBuilder(context, com.duyuni.app.data.AppDatabase::class.java, "test_migration_4_5.db")
+      .addMigrations(com.duyuni.app.data.AppDatabase.MIGRATION_4_5)
+      .build()
+
+    kotlinx.coroutines.runBlocking {
+      val existingPerson = roomDb.personDao().getAllPeopleListDirect("u1").single()
+      val existingTx = roomDb.transactionDao().getAllTransactionsListDirect("u1").single()
+      val existingRep = roomDb.repaymentDao().getAllRepaymentsListDirect("u1").single()
+      org.junit.Assert.assertFalse(existingPerson.isDirty)
+      org.junit.Assert.assertFalse(existingTx.isDirty)
+      org.junit.Assert.assertFalse(existingRep.isDirty)
+      org.junit.Assert.assertTrue(roomDb.personDao().getDirtyPeople("u1").isEmpty())
+
+      roomDb.personDao().insertPerson(
+        com.duyuni.app.model.Person(id = "p2", userId = "u1", firstName = "Dirty Person")
+      )
+      assertEquals(listOf("p2"), roomDb.personDao().getDirtyPeople("u1").map { it.id })
+      roomDb.personDao().markPersonClean("p2")
+      org.junit.Assert.assertTrue(roomDb.personDao().getDirtyPeople("u1").isEmpty())
     }
 
     roomDb.close()

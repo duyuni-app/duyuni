@@ -24,22 +24,37 @@ interface RepaymentDao {
     @Query("SELECT * FROM repayments WHERE userId = :userId")
     suspend fun getAllRepaymentsListDirect(userId: String): List<Repayment>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertRepayment(repayment: Repayment)
+    @Query("SELECT * FROM repayments WHERE userId = :userId AND isDirty = 1")
+    suspend fun getDirtyRepayments(userId: String): List<Repayment>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertRepayments(repayments: List<Repayment>)
+    suspend fun insertRepaymentRaw(repayment: Repayment)
 
-    @Query("UPDATE repayments SET isDeleted = 1, updatedAt = :timestamp WHERE id = :id AND isDeleted = 0")
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRepaymentsRaw(repayments: List<Repayment>)
+
+    suspend fun insertRepayment(repayment: Repayment) =
+        insertRepaymentRaw(repayment.copy(isDirty = true))
+
+    suspend fun insertRepayments(repayments: List<Repayment>) =
+        insertRepaymentsRaw(repayments.map { it.copy(isDirty = true) })
+
+    suspend fun insertSyncedRepayments(repayments: List<Repayment>) =
+        insertRepaymentsRaw(repayments.map { it.copy(isDirty = false) })
+
+    @Query("UPDATE repayments SET isDirty = 0 WHERE id = :id")
+    suspend fun markRepaymentClean(id: String)
+
+    @Query("UPDATE repayments SET isDeleted = 1, updatedAt = :timestamp, isDirty = 1 WHERE id = :id AND isDeleted = 0")
     suspend fun markRepaymentDeleted(id: String, timestamp: Long = System.currentTimeMillis()): Int
 
-    @Query("UPDATE repayments SET isDeleted = 1, updatedAt = :timestamp WHERE transactionId = :transactionId AND isDeleted = 0")
+    @Query("UPDATE repayments SET isDeleted = 1, updatedAt = :timestamp, isDirty = 1 WHERE transactionId = :transactionId AND isDeleted = 0")
     suspend fun markRepaymentsDeletedForTransaction(transactionId: String, timestamp: Long = System.currentTimeMillis()): Int
 
-    @Query("UPDATE repayments SET isDeleted = 1, updatedAt = :timestamp WHERE personId = :personId AND isDeleted = 0")
+    @Query("UPDATE repayments SET isDeleted = 1, updatedAt = :timestamp, isDirty = 1 WHERE personId = :personId AND isDeleted = 0")
     suspend fun markRepaymentsDeletedForPerson(personId: String, timestamp: Long = System.currentTimeMillis()): Int
 
-    @Query("UPDATE repayments SET isDeleted = 1, updatedAt = :timestamp WHERE personId IN (:personIds) AND isDeleted = 0")
+    @Query("UPDATE repayments SET isDeleted = 1, updatedAt = :timestamp, isDirty = 1 WHERE personId IN (:personIds) AND isDeleted = 0")
     suspend fun markRepaymentsDeletedForPeople(personIds: List<String>, timestamp: Long = System.currentTimeMillis()): Int
 
     @Query("DELETE FROM repayments WHERE id = :id")
@@ -54,7 +69,7 @@ interface RepaymentDao {
     @Query("DELETE FROM repayments WHERE personId IN (:personIds)")
     suspend fun deleteRepaymentsForPeople(personIds: List<String>): Int
 
-    @Query("UPDATE repayments SET personId = :newPersonId, updatedAt = :timestamp WHERE transactionId = :transactionId AND userId = :userId")
+    @Query("UPDATE repayments SET personId = :newPersonId, updatedAt = :timestamp, isDirty = 1 WHERE transactionId = :transactionId AND userId = :userId")
     suspend fun updatePersonForTransactionRepayments(
         transactionId: String,
         userId: String,

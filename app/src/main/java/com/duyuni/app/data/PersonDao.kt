@@ -22,16 +22,30 @@ interface PersonDao {
     @Query("SELECT * FROM people WHERE userId = :userId")
     suspend fun getAllPeopleListDirect(userId: String): List<Person>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertPerson(person: Person)
+    @Query("SELECT * FROM people WHERE userId = :userId AND isDirty = 1")
+    suspend fun getDirtyPeople(userId: String): List<Person>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertPeople(people: List<Person>)
+    suspend fun insertPersonRaw(person: Person)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPeopleRaw(people: List<Person>)
 
     @Update
-    suspend fun updatePerson(person: Person)
+    suspend fun updatePersonRaw(person: Person)
 
-    @Query("UPDATE people SET isDeleted = 1, updatedAt = :timestamp WHERE id = :id")
+    suspend fun insertPerson(person: Person) = insertPersonRaw(person.copy(isDirty = true))
+
+    suspend fun insertPeople(people: List<Person>) = insertPeopleRaw(people.map { it.copy(isDirty = true) })
+
+    suspend fun insertSyncedPeople(people: List<Person>) = insertPeopleRaw(people.map { it.copy(isDirty = false) })
+
+    suspend fun updatePerson(person: Person) = updatePersonRaw(person.copy(isDirty = true))
+
+    @Query("UPDATE people SET isDirty = 0 WHERE id = :id")
+    suspend fun markPersonClean(id: String)
+
+    @Query("UPDATE people SET isDeleted = 1, updatedAt = :timestamp, isDirty = 1 WHERE id = :id")
     suspend fun markPersonDeleted(id: String, timestamp: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM people WHERE id = :id")
@@ -43,15 +57,15 @@ interface PersonDao {
     @Query("DELETE FROM people WHERE userId = :userId")
     suspend fun deleteAllPeopleForUser(userId: String)
 
-    @Query("UPDATE people SET isArchived = 1, updatedAt = :timestamp WHERE id = :id")
+    @Query("UPDATE people SET isArchived = 1, updatedAt = :timestamp, isDirty = 1 WHERE id = :id")
     suspend fun archivePerson(id: String, timestamp: Long = System.currentTimeMillis())
 
-    @Query("UPDATE people SET isArchived = 0, updatedAt = :timestamp WHERE id = :id")
+    @Query("UPDATE people SET isArchived = 0, updatedAt = :timestamp, isDirty = 1 WHERE id = :id")
     suspend fun restorePerson(id: String, timestamp: Long = System.currentTimeMillis())
 
-    @Query("UPDATE people SET isArchived = 1, updatedAt = :timestamp WHERE id IN (:ids)")
+    @Query("UPDATE people SET isArchived = 1, updatedAt = :timestamp, isDirty = 1 WHERE id IN (:ids)")
     suspend fun archivePeople(ids: List<String>, timestamp: Long = System.currentTimeMillis())
 
-    @Query("UPDATE people SET isArchived = 0, updatedAt = :timestamp WHERE id IN (:ids)")
+    @Query("UPDATE people SET isArchived = 0, updatedAt = :timestamp, isDirty = 1 WHERE id IN (:ids)")
     suspend fun restorePeople(ids: List<String>, timestamp: Long = System.currentTimeMillis())
 }
