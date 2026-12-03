@@ -352,6 +352,7 @@ class DebtRepositoryTest {
             ).isSuccess
         )
 
+        val initialRepayment = db.repaymentDao().getRepaymentsListDirect(userId).first()
         val editRes = repository.updateTransaction(
             transaction = tx.copy(personId = personB.id),
             personName = personB.fullName,
@@ -363,5 +364,35 @@ class DebtRepositoryTest {
             .filter { it.transactionId == tx.id }
         assertEquals(1, repayments.size)
         assertEquals(personB.id, repayments.first().personId)
+        assertTrue(repayments.first().updatedAt >= initialRepayment.updatedAt)
+    }
+
+    @Test
+    fun deleteTransactionAndDeletePeople_softDeleteRepaymentsTransactionsAndPeople() = runBlocking {
+        val userId = "guest"
+        val personA = Person(id = "p_del_1", userId = userId, firstName = "Tariq")
+        val personB = Person(id = "p_del_2", userId = userId, firstName = "Nabil")
+        db.personDao().insertPeople(listOf(personA, personB))
+
+        val tx1 = DebtTransaction(id = "tx_del_1", userId = userId, personId = personA.id, type = TransactionType.LENT, amount = 500.0)
+        val tx2 = DebtTransaction(id = "tx_del_2", userId = userId, personId = personB.id, type = TransactionType.BORROWED, amount = 800.0)
+        db.transactionDao().insertTransactions(listOf(tx1, tx2))
+
+        repository.recordRepayment(userId, tx1.id, personA.id, 100.0, System.currentTimeMillis(), "r1")
+        repository.recordRepayment(userId, tx2.id, personB.id, 200.0, System.currentTimeMillis(), "r2")
+
+        assertTrue(repository.deleteTransaction(tx1.id, userId).isSuccess)
+        assertTrue(db.repaymentDao().getRepaymentsForTransaction(tx1.id).first().isEmpty())
+        assertTrue(db.repaymentDao().getAllRepaymentsListDirect(userId).any { it.transactionId == tx1.id && it.isDeleted })
+
+        assertTrue(repository.deletePeople(listOf(personB.id), userId).isSuccess)
+        assertTrue(db.personDao().getPeopleForUser(userId).first().none { it.id == personB.id })
+        assertTrue(db.transactionDao().getTransactionsForPerson(personB.id).first().isEmpty())
+        assertTrue(db.repaymentDao().getRepaymentsForPerson(personB.id).first().isEmpty())
+        assertTrue(db.repaymentDao().getRepaymentsForUser(userId).first().isEmpty())
+
+        assertTrue(db.personDao().getAllPeopleListDirect(userId).any { it.id == personB.id && it.isDeleted })
+        assertTrue(db.transactionDao().getAllTransactionsListDirect(userId).any { it.id == tx2.id && it.isDeleted })
+        assertEquals(2, db.repaymentDao().getAllRepaymentsListDirect(userId).count { it.isDeleted })
     }
 }

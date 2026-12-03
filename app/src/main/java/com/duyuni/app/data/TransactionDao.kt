@@ -37,8 +37,14 @@ interface TransactionDao {
     @Update
     suspend fun updateTransaction(transaction: DebtTransaction)
 
-    @Query("UPDATE debt_transactions SET isDeleted = 1, updatedAt = :timestamp WHERE id = :id")
-    suspend fun markTransactionDeleted(id: String, timestamp: Long = System.currentTimeMillis())
+    @Query("UPDATE debt_transactions SET isDeleted = 1, updatedAt = :timestamp WHERE id = :id AND isDeleted = 0")
+    suspend fun markTransactionDeleted(id: String, timestamp: Long = System.currentTimeMillis()): Int
+
+    @Query("UPDATE debt_transactions SET isDeleted = 1, updatedAt = :timestamp WHERE personId = :personId AND isDeleted = 0")
+    suspend fun markTransactionsDeletedForPerson(personId: String, timestamp: Long = System.currentTimeMillis()): Int
+
+    @Query("UPDATE debt_transactions SET isDeleted = 1, updatedAt = :timestamp WHERE personId IN (:personIds) AND isDeleted = 0")
+    suspend fun markTransactionsDeletedForPeople(personIds: List<String>, timestamp: Long = System.currentTimeMillis()): Int
 
     @Query("DELETE FROM debt_transactions WHERE id = :id")
     suspend fun hardDeleteTransaction(id: String): Int

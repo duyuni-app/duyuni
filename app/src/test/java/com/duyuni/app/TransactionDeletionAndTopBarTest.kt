@@ -101,14 +101,17 @@ class TransactionDeletionAndTopBarTest {
         val deleteResult = repository.deleteTransaction(transactionId = "tx_999", userId = "user_1")
         assertTrue("Deletion should report success", deleteResult.isSuccess)
 
-        // Verify transaction is actually deleted from Room database
+        // Verify transaction is excluded from active UI queries while tombstone is preserved for sync
         val afterDeleteTx = db.transactionDao().getTransactionById("tx_999").first()
-        assertNull("Transaction must be completely deleted from persistent database", afterDeleteTx)
+        assertNull("Transaction must be hidden from active queries", afterDeleteTx)
 
         val allUserTxs = db.transactionDao().getTransactionsForUser("user_1").first()
         assertTrue("User transactions list must not contain deleted transaction", allUserTxs.isEmpty())
 
-        // Attempting to delete non-existent transaction should fail
+        val syncTxs = db.transactionDao().getAllTransactionsListDirect("user_1")
+        assertTrue("Deleted transaction tombstone must remain for sync", syncTxs.any { it.id == "tx_999" && it.isDeleted })
+
+        // Attempting to delete already-deleted transaction should fail
         val secondDelete = repository.deleteTransaction(transactionId = "tx_999", userId = "user_1")
         assertFalse("Deleting non-existent transaction should report failure", secondDelete.isSuccess)
     }
@@ -236,10 +239,12 @@ class TransactionDeletionAndTopBarTest {
         val deleteRes = repository.deletePerson(personId = "person_to_delete", userId = "user_1")
         assertTrue("deletePerson should report success", deleteRes.isSuccess)
 
-        // Verify person is deleted from Room database
-        assertNull("Person must be deleted from Room", db.personDao().getPersonById("person_to_delete").first())
+        // Verify person and transaction are excluded from UI queries while tombstones remain for sync
+        assertNull("Person must be hidden from UI queries", db.personDao().getPersonById("person_to_delete").first())
         val userPeople = db.personDao().getPeopleForUser("user_1").first()
         assertTrue("User people list must not contain deleted person", userPeople.none { it.id == "person_to_delete" })
+        assertTrue("Person tombstone must remain for sync", db.personDao().getAllPeopleListDirect("user_1").any { it.id == "person_to_delete" && it.isDeleted })
+        assertTrue("Person transaction tombstone must remain for sync", db.transactionDao().getAllTransactionsListDirect("user_1").any { it.id == "tx_person_1" && it.isDeleted })
     }
 
     @Test

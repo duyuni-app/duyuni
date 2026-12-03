@@ -77,7 +77,9 @@ data class Repayment(
     val amount: Double,
     val repaymentDate: Long = System.currentTimeMillis(),
     val note: String = "",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val isDeleted: Boolean = false
 )
 
 data class TransactionWithRepayments(

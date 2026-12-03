@@ -251,18 +251,19 @@ class DebtRepository(
 
     suspend fun deletePerson(personId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            // Delete associated transactions and repayments locally and remotely
             val personTxs = txDao.getTransactionsListDirect(userId).filter { it.personId == personId }
             for (tx in personTxs) {
-                repaymentDao.deleteRepaymentsForTransaction(tx.id)
-                syncManager.deleteTransactionRemote(userId, tx.id)
+                ReminderScheduler.cancelReminder(context, tx.id)
             }
-            repaymentDao.deleteRepaymentsForPerson(personId)
-            txDao.deleteTransactionsForPerson(personId)
-
-            personDao.markPersonDeleted(personId)
-            val rowsDeleted = personDao.hardDeletePerson(personId)
-            syncManager.deletePersonRemote(userId, personId)
+            val now = System.currentTimeMillis()
+            appDb.withTransaction {
+                for (tx in personTxs) {
+                    repaymentDao.markRepaymentsDeletedForTransaction(tx.id, now)
+                }
+                repaymentDao.markRepaymentsDeletedForPerson(personId, now)
+                txDao.markTransactionsDeletedForPerson(personId, now)
+                personDao.markPersonDeleted(personId, now)
+            }
             triggerSync(userId)
             Result.success(Unit)
         } catch (e: Exception) {
@@ -274,21 +275,20 @@ class DebtRepository(
     suspend fun deletePeople(personIds: List<String>, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             if (personIds.isEmpty()) return@withContext Result.success(Unit)
-            val allTxs = txDao.getTransactionsListDirect(userId)
-            val targetTxs = allTxs.filter { it.personId in personIds }
+            val targetTxs = txDao.getTransactionsListDirect(userId).filter { it.personId in personIds }
             for (tx in targetTxs) {
-                repaymentDao.deleteRepaymentsForTransaction(tx.id)
-                syncManager.deleteTransactionRemote(userId, tx.id)
+                ReminderScheduler.cancelReminder(context, tx.id)
             }
-            repaymentDao.deleteRepaymentsForPeople(personIds)
-            txDao.deleteTransactionsForPeople(personIds)
-
-            for (id in personIds) {
-                personDao.markPersonDeleted(id)
-            }
-            personDao.hardDeletePeople(personIds)
-            for (id in personIds) {
-                syncManager.deletePersonRemote(userId, id)
+            val now = System.currentTimeMillis()
+            appDb.withTransaction {
+                for (tx in targetTxs) {
+                    repaymentDao.markRepaymentsDeletedForTransaction(tx.id, now)
+                }
+                repaymentDao.markRepaymentsDeletedForPeople(personIds, now)
+                txDao.markTransactionsDeletedForPeople(personIds, now)
+                for (id in personIds) {
+                    personDao.markPersonDeleted(id, now)
+                }
             }
             triggerSync(userId)
             Result.success(Unit)
@@ -416,19 +416,21 @@ class DebtRepository(
                 else -> DebtStatus.ACTIVE
             }
 
+            val now = System.currentTimeMillis()
             val personChanged = existingTx != null && existingTx.personId != transaction.personId
             val hasMismatchedRepaymentPerson = existingRepayments.any { it.personId != transaction.personId }
             if (personChanged || hasMismatchedRepaymentPerson) {
                 repaymentDao.updatePersonForTransactionRepayments(
                     transactionId = transaction.id,
                     userId = userId,
-                    newPersonId = transaction.personId
+                    newPersonId = transaction.personId,
+                    timestamp = now
                 )
             }
 
             val updated = transaction.copy(
                 status = newStatus,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = now
             )
             txDao.updateTransaction(updated)
             Result.success(updated)
@@ -451,13 +453,15 @@ class DebtRepository(
     suspend fun deleteTransaction(transactionId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             ReminderScheduler.cancelReminder(context, transactionId)
-            val deletedRows = txDao.hardDeleteTransaction(transactionId)
-            if (deletedRows <= 0) {
+            val now = System.currentTimeMillis()
+            val updatedRows = appDb.withTransaction {
+                repaymentDao.markRepaymentsDeletedForTransaction(transactionId, now)
+                txDao.markTransactionDeleted(transactionId, now)
+            }
+            if (updatedRows <= 0) {
                 return@withContext Result.failure(IllegalStateException("Transaction not found or could not be deleted from database"))
             }
-            if (userId != "guest") {
-                syncManager.deleteTransactionRemote(userId, transactionId)
-            }
+            triggerSync(userId)
             Result.success(Unit)
         } catch (e: Exception) {
             Log.e("DebtRepository", "Error deleting transaction $transactionId: ${e.message}", e)
