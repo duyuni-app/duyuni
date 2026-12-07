@@ -57,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -116,7 +117,7 @@ fun AddEditTransactionDialog(
         }
     }
 
-    var selectedCurrency by remember {
+    var selectedCurrency by rememberSaveable {
         mutableStateOf(transactionToEdit?.currencyCode ?: "DZD")
     }
 
@@ -126,26 +127,26 @@ fun AddEditTransactionDialog(
     val baseAmountLabel = strings.amountLabel.replace(Regex("\\s*\\([^)]*\\)"), "").trim()
     val amountInputLabel = "$baseAmountLabel ($currencySymbol) *"
 
-    var selectedType by remember {
+    var selectedType by rememberSaveable {
         mutableStateOf(transactionToEdit?.type ?: defaultType)
     }
 
-    var selectedPerson by remember {
-        val initialId = transactionToEdit?.personId ?: preselectedPersonId
-        mutableStateOf(peopleList.find { it.person.id == initialId } ?: peopleList.firstOrNull())
+    var selectedPersonId by rememberSaveable {
+        mutableStateOf(transactionToEdit?.personId ?: preselectedPersonId ?: peopleList.firstOrNull()?.person?.id)
     }
+    val selectedPerson = peopleList.find { it.person.id == selectedPersonId } ?: peopleList.firstOrNull()
     var personDropdownExpanded by remember { mutableStateOf(false) }
 
-    var contactToConfirm by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var showPermissionDeniedDialog by remember { mutableStateOf(false) }
-    var pendingPersonIdToSelect by remember { mutableStateOf<String?>(null) }
+    var contactToConfirm by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
+    var showPermissionDeniedDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingPersonIdToSelect by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(peopleList, pendingPersonIdToSelect) {
         val targetId = pendingPersonIdToSelect
         if (targetId != null) {
             val found = peopleList.find { it.person.id == targetId }
             if (found != null) {
-                selectedPerson = found
+                selectedPersonId = found.person.id
                 pendingPersonIdToSelect = null
             }
         }
@@ -183,33 +184,33 @@ fun AddEditTransactionDialog(
         }
     }
 
-    var amountText by remember {
+    var amountText by rememberSaveable {
         mutableStateOf(
             if (transactionToEdit != null && transactionToEdit.amount.isFinite()) {
                 transactionToEdit.amount.toBigDecimal().setScale(2, RoundingMode.HALF_UP).toPlainString()
             } else ""
         )
     }
-    var amountError by remember { mutableStateOf<String?>(null) }
+    var amountError by rememberSaveable { mutableStateOf<String?>(null) }
 
-    var txDateMillis by remember {
+    var txDateMillis by rememberSaveable {
         mutableStateOf(transactionToEdit?.transactionDate ?: System.currentTimeMillis())
     }
 
-    var hasDueDate by remember {
+    var hasDueDate by rememberSaveable {
         mutableStateOf(transactionToEdit?.dueDate != null)
     }
-    var dueDateMillis by remember {
+    var dueDateMillis by rememberSaveable {
         mutableStateOf(
             transactionToEdit?.dueDate ?: (System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000)
         )
     }
 
-    var selectedReminderDays by remember {
+    var selectedReminderDays by rememberSaveable {
         mutableStateOf<Int?>(transactionToEdit?.reminderDaysBefore ?: 3)
     }
 
-    var noteText by remember { mutableStateOf(transactionToEdit?.note ?: "") }
+    var noteText by rememberSaveable { mutableStateOf(transactionToEdit?.note ?: "") }
 
     // Date Picker helper
     fun showDatePicker(initialMillis: Long, onDateSelected: (Long) -> Unit) {
@@ -398,7 +399,7 @@ fun AddEditTransactionDialog(
                                             }
                                         },
                                         onClick = {
-                                            selectedPerson = pwb
+                                            selectedPersonId = pwb.person.id
                                             personDropdownExpanded = false
                                         }
                                     )
@@ -663,11 +664,11 @@ fun AddEditTransactionDialog(
 
     if (contactToConfirm != null) {
         val initialPair = contactToConfirm!!
-        var confirmName by remember(initialPair) { mutableStateOf(initialPair.first) }
-        var confirmPhone by remember(initialPair) {
+        var confirmName by rememberSaveable(initialPair) { mutableStateOf(initialPair.first) }
+        var confirmPhone by rememberSaveable(initialPair) {
             mutableStateOf(Formatters.normalizePhoneNumber(initialPair.second))
         }
-        var confirmError by remember { mutableStateOf<String?>(null) }
+        var confirmError by rememberSaveable { mutableStateOf<String?>(null) }
 
         AlertDialog(
             onDismissRequest = { contactToConfirm = null },
@@ -750,7 +751,7 @@ fun AddEditTransactionDialog(
                                     activeDebtCount = 0,
                                     overdueDebtCount = 0
                                 )
-                                selectedPerson = newPwb
+                                selectedPersonId = newPwb.person.id
                                 pendingPersonIdToSelect = newPerson.id
                                 contactToConfirm = null
                             }

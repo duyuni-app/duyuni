@@ -34,6 +34,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,10 +82,10 @@ fun RecordPaymentDialog(
     val basePaymentLabel = strings.paymentAmountLabel.replace(Regex("\\s*\\([^)]*\\)"), "").trim()
     val paymentInputLabel = "$basePaymentLabel ($currencySymbol) *"
 
-    var amountText by remember { mutableStateOf("") }
-    var paymentDateMillis by remember { mutableStateOf(System.currentTimeMillis()) }
-    var noteText by remember { mutableStateOf("") }
-    var amountError by remember { mutableStateOf<String?>(null) }
+    var amountText by rememberSaveable { mutableStateOf("") }
+    var paymentDateMillis by rememberSaveable { mutableStateOf(System.currentTimeMillis()) }
+    var noteText by rememberSaveable { mutableStateOf("") }
+    var amountError by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun showDatePicker() {
         val cal = Calendar.getInstance().apply { timeInMillis = paymentDateMillis }

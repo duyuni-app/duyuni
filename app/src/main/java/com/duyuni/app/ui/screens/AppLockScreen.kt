@@ -28,7 +28,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,7 +51,7 @@ fun AppLockScreen(
 ) {
     val strings = LocalStrings.current
     var enteredPin by rememberSaveable { mutableStateOf("") }
-    var showResetConfirmDialog by remember { mutableStateOf(false) }
+    var showResetConfirmDialog by rememberSaveable { mutableStateOf(false) }
 
     val currentTime = System.currentTimeMillis()
     val isLockedOut = lockoutUntilMillis > currentTime
@@ -231,7 +230,7 @@ fun AppLockScreen(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Backspace,
-                                contentDescription = "Backspace",
+                                contentDescription = strings.backspaceContentDescription,
                                 tint = if (!isLockedOut && enteredPin.isNotEmpty())
                                     MaterialTheme.colorScheme.onSurface
                                 else

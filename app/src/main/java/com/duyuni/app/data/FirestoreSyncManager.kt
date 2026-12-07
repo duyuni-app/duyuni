@@ -10,6 +10,7 @@ import com.duyuni.app.model.DebtTransaction
 import com.duyuni.app.model.Person
 import com.duyuni.app.model.Repayment
 import com.duyuni.app.model.TransactionType
+import com.duyuni.app.util.AppStrings
 import com.duyuni.app.util.TrustedClock
 import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
@@ -38,11 +39,37 @@ enum class SyncStatus {
     ERROR
 }
 
+sealed class SyncMessage {
+    data object Offline : SyncMessage()
+    data object Syncing : SyncMessage()
+    data object Synced : SyncMessage()
+    data object DeferredTimeout : SyncMessage()
+    data class Error(
+        val errorCode: String? = null,
+        val detail: String? = null
+    ) : SyncMessage()
+}
+
 data class SyncState(
     val status: SyncStatus = SyncStatus.LOCAL_ONLY,
     val lastSyncTime: Long? = null,
-    val message: String = "Offline"
-)
+    val message: SyncMessage = SyncMessage.Offline
+) {
+    fun resolveMessage(strings: AppStrings): String = when (message) {
+        is SyncMessage.Offline -> strings.syncStatusOffline
+        is SyncMessage.Syncing -> strings.syncStatusSyncing
+        is SyncMessage.Synced -> strings.syncStatusSynced
+        is SyncMessage.DeferredTimeout -> strings.syncStatusDeferredTimeout
+        is SyncMessage.Error -> {
+            val detailText = message.detail?.takeIf { it.isNotBlank() } ?: strings.syncStatusOffline
+            if (!message.errorCode.isNullOrBlank()) {
+                "(${message.errorCode}): $detailText"
+            } else {
+                detailText
+            }
+        }
+    }
+}
 
 internal data class RemoteFetchResult<T>(
     val items: List<T>,
@@ -394,14 +421,14 @@ class FirestoreSyncManager(
                 _syncState.value = SyncState(
                     status = SyncStatus.LOCAL_ONLY,
                     lastSyncTime = _syncState.value.lastSyncTime,
-                    message = "Offline"
+                    message = SyncMessage.Offline
                 )
                 return@withLock
             }
 
             _syncState.value = _syncState.value.copy(
                 status = SyncStatus.SYNCING,
-                message = "Syncing with cloud..."
+                message = SyncMessage.Syncing
             )
 
             try {
@@ -583,7 +610,7 @@ class FirestoreSyncManager(
                     _syncState.value = SyncState(
                         status = SyncStatus.LOCAL_ONLY,
                         lastSyncTime = _syncState.value.lastSyncTime,
-                        message = "Sync deferred (network timeout)"
+                        message = SyncMessage.DeferredTimeout
                     )
                     return@withLock
                 }
@@ -602,21 +629,26 @@ class FirestoreSyncManager(
                 _syncState.value = SyncState(
                     status = SyncStatus.SYNCED,
                     lastSyncTime = TrustedClock.now(context),
-                    message = "Cloud Synced"
+                    message = SyncMessage.Synced
                 )
             } catch (e: FirebaseFirestoreException) {
                 Log.e("FirestoreSyncManager", "Sync failed (code=${e.code}): ${e.message}", e)
                 _syncState.value = SyncState(
                     status = SyncStatus.ERROR,
                     lastSyncTime = _syncState.value.lastSyncTime,
-                    message = "Sync failed (${e.code}): ${e.localizedMessage ?: "Offline"}"
+                    message = SyncMessage.Error(
+                        errorCode = e.code.name,
+                        detail = e.localizedMessage
+                    )
                 )
             } catch (e: Exception) {
                 Log.e("FirestoreSyncManager", "Sync failed: ${e.message}", e)
                 _syncState.value = SyncState(
                     status = SyncStatus.ERROR,
                     lastSyncTime = _syncState.value.lastSyncTime,
-                    message = "Sync failed: ${e.localizedMessage ?: "Offline"}"
+                    message = SyncMessage.Error(
+                        detail = e.localizedMessage
+                    )
                 )
             }
         }

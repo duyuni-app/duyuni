@@ -7,6 +7,8 @@ import com.duyuni.app.data.AppDatabase
 import com.duyuni.app.data.DebtRepository
 import com.duyuni.app.data.FirestoreSyncManager
 import com.duyuni.app.data.RemoteFetchResult
+import com.duyuni.app.data.SyncMessage
+import com.duyuni.app.data.SyncState
 import com.duyuni.app.data.SyncStatus
 import com.duyuni.app.data.SyncTransport
 import com.duyuni.app.model.DebtStatus
@@ -14,6 +16,7 @@ import com.duyuni.app.model.DebtTransaction
 import com.duyuni.app.model.Person
 import com.duyuni.app.model.Repayment
 import com.duyuni.app.model.TransactionType
+import com.duyuni.app.util.AppStringsProvider
 import com.duyuni.app.util.TrustedClock
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -786,5 +789,20 @@ class FirestoreSyncManagerTest {
         assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
         assertEquals(serverTime2026, TrustedClock.now(context))
         assertEquals(serverTime2026 - deviceClock2030, TrustedClock.getOffsetMs(context))
+    }
+
+    @Test
+    fun syncState_resolvesLocalizedMessagesAcrossLanguages() {
+        val synced = SyncState(SyncStatus.SYNCED, message = SyncMessage.Synced)
+        val offline = SyncState(SyncStatus.LOCAL_ONLY, message = SyncMessage.Offline)
+        val deferred = SyncState(SyncStatus.LOCAL_ONLY, message = SyncMessage.DeferredTimeout)
+        val syncing = SyncState(SyncStatus.SYNCING, message = SyncMessage.Syncing)
+        val errorNoDetail = SyncState(SyncStatus.ERROR, message = SyncMessage.Error(errorCode = "UNAVAILABLE"))
+
+        assertEquals(AppStringsProvider.Arabic.syncStatusSynced, synced.resolveMessage(AppStringsProvider.Arabic))
+        assertEquals(AppStringsProvider.French.syncStatusOffline, offline.resolveMessage(AppStringsProvider.French))
+        assertEquals(AppStringsProvider.Arabic.syncStatusDeferredTimeout, deferred.resolveMessage(AppStringsProvider.Arabic))
+        assertEquals(AppStringsProvider.English.syncStatusSyncing, syncing.resolveMessage(AppStringsProvider.English))
+        assertEquals("(UNAVAILABLE): ${AppStringsProvider.Arabic.syncStatusOffline}", errorNoDetail.resolveMessage(AppStringsProvider.Arabic))
     }
 }

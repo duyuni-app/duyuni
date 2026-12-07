@@ -68,6 +68,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,10 +124,10 @@ fun PersonDetailScreen(
     val person = personWithBalance.person
     val isBalancesHidden by AppPrivacyManager.isBalancesHidden.collectAsState()
 
-    var selectedFilter by remember { mutableStateOf(TransactionFilter.ALL) }
+    var selectedFilter by rememberSaveable { mutableStateOf(TransactionFilter.ALL) }
     var menuExpanded by remember { mutableStateOf(false) }
-    var showDeletePersonConfirm by remember { mutableStateOf(false) }
-    var transactionToDelete by remember { mutableStateOf<String?>(null) }
+    var showDeletePersonConfirm by rememberSaveable { mutableStateOf(false) }
+    var transactionToDelete by rememberSaveable { mutableStateOf<String?>(null) }
 
     val filteredTransactions = remember(personWithBalance.transactions, selectedFilter) {
         when (selectedFilter) {

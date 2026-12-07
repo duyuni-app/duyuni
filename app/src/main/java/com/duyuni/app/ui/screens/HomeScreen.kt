@@ -98,6 +98,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -137,6 +138,7 @@ import com.duyuni.app.ui.theme.CairoFontFamily
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.duyuni.app.R
+import com.duyuni.app.data.SyncMessage
 import com.duyuni.app.data.SyncState
 import com.duyuni.app.data.SyncStatus
 import com.duyuni.app.data.UserSession
@@ -251,7 +253,7 @@ fun HomeScreen(
     val isBalancesHidden by AppPrivacyManager.isBalancesHidden.collectAsState()
     val currentAppFontSize by AppFontSizeManager.fontSize.collectAsState()
     val fontScale = currentAppFontSize.scaleFactor
-    var showEditNameDialog by remember { mutableStateOf(false) }
+    var showEditNameDialog by rememberSaveable { mutableStateOf(false) }
     var selectedCustomerIds by remember { mutableStateOf(setOf<String>()) }
     var personToDelete by remember { mutableStateOf<Person?>(null) }
     var personToArchive by remember { mutableStateOf<Person?>(null) }
@@ -260,7 +262,7 @@ fun HomeScreen(
 
     val isSelectionMode = selectedCustomerIds.isNotEmpty()
 
-    var isSearchPinned by remember { mutableStateOf(false) }
+    var isSearchPinned by rememberSaveable { mutableStateOf(false) }
     val searchFocusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -466,7 +468,7 @@ fun HomeScreen(
                         ) {
                             Image(
                                 painter = painterResource(id = R.drawable.duyuni_icon_source),
-                                contentDescription = "Duyuni Logo",
+                                contentDescription = strings.duyuniLogoContentDescription,
                                 modifier = Modifier
                                     .size(32.dp)
                                     .clip(CircleShape)
@@ -542,11 +544,10 @@ fun HomeScreen(
                                                 Icons.Default.CloudDone
                                             else
                                                 Icons.Default.CloudSync,
-                                            contentDescription = when (syncState.status) {
-                                                SyncStatus.SYNCED -> strings.syncStatusSynced
-                                                SyncStatus.SYNCING -> strings.syncStatusSyncing
-                                                SyncStatus.LOCAL_ONLY -> strings.syncStatusOffline
-                                                SyncStatus.ERROR -> strings.syncStatusError
+                                            contentDescription = if (syncState.message is SyncMessage.Error) {
+                                                strings.syncStatusError
+                                            } else {
+                                                syncState.resolveMessage(strings)
                                             },
                                             modifier = Modifier.size(17.dp),
                                             tint = when (syncState.status) {
@@ -1088,7 +1089,7 @@ fun HomeScreen(
     }
 
     if (showEditNameDialog) {
-        var editedName by remember { mutableStateOf(effectiveDisplayName) }
+        var editedName by rememberSaveable { mutableStateOf(effectiveDisplayName) }
         AlertDialog(
             onDismissRequest = { showEditNameDialog = false },
             title = {

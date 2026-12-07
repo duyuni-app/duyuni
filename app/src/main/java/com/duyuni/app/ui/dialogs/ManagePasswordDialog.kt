@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,16 +63,16 @@ fun ManagePasswordDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var currentPassword by remember { mutableStateOf("") }
-    var newPassword by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
+    var currentPassword by rememberSaveable { mutableStateOf("") }
+    var newPassword by rememberSaveable { mutableStateOf("") }
+    var confirmPassword by rememberSaveable { mutableStateOf("") }
 
-    var currentPasswordVisible by remember { mutableStateOf(false) }
-    var newPasswordVisible by remember { mutableStateOf(false) }
-    var confirmPasswordVisible by remember { mutableStateOf(false) }
+    var currentPasswordVisible by rememberSaveable { mutableStateOf(false) }
+    var newPasswordVisible by rememberSaveable { mutableStateOf(false) }
+    var confirmPasswordVisible by rememberSaveable { mutableStateOf(false) }
 
     var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     val dialogTitle = if (hasPasswordProvider) strings.passwordManageTitleChange else strings.passwordManageTitleCreate
 
@@ -338,17 +339,11 @@ private fun submitPassword(
         if (result.isSuccess) {
             onDismiss()
         } else {
-            val ex = result.exceptionOrNull()
-            val msg = when {
-                ex?.message?.contains("invalid-credential", ignoreCase = true) == true ||
-                ex?.message?.contains("wrong-password", ignoreCase = true) == true ->
-                    strings.errorWrongPassword
-                ex?.message?.contains("weak-password", ignoreCase = true) == true ->
-                    strings.errorWeakPassword
-                ex?.message?.contains("cancel", ignoreCase = true) == true ->
-                    strings.errorOperationCancelled
-                else -> ex?.localizedMessage ?: strings.errorGenericPassword
-            }
+            val msg = com.duyuni.app.util.AuthErrorResolver.resolve(
+                result.exceptionOrNull(),
+                strings,
+                strings.errorGenericPassword
+            )
             setError(msg)
         }
     }

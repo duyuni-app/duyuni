@@ -57,8 +57,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,6 +73,7 @@ import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 import com.duyuni.app.BuildConfig
 import com.duyuni.app.data.EmailUpdateResult
+import com.duyuni.app.data.SyncMessage
 import com.duyuni.app.data.SyncState
 import com.duyuni.app.data.SyncStatus
 import com.duyuni.app.data.UpdateStatus
@@ -122,14 +123,14 @@ fun SettingsDialog(
     val context = LocalContext.current
     val currentFontSize by AppFontSizeManager.fontSize.collectAsState()
     val scope = rememberCoroutineScope()
-    var showEditNameDialog by remember { mutableStateOf(false) }
-    var showDeleteAccountDialog by remember { mutableStateOf(false) }
-    var showChangeEmailDialog by remember { mutableStateOf(false) }
-    var showManagePasswordDialog by remember { mutableStateOf(false) }
-    var showPinSetup by remember { mutableStateOf(false) }
-    var showVerifyForDisable by remember { mutableStateOf(false) }
-    var showVerifyForChange by remember { mutableStateOf(false) }
-    var editedName by remember(session.displayName) { mutableStateOf(session.displayName ?: "") }
+    var showEditNameDialog by rememberSaveable { mutableStateOf(false) }
+    var showDeleteAccountDialog by rememberSaveable { mutableStateOf(false) }
+    var showChangeEmailDialog by rememberSaveable { mutableStateOf(false) }
+    var showManagePasswordDialog by rememberSaveable { mutableStateOf(false) }
+    var showPinSetup by rememberSaveable { mutableStateOf(false) }
+    var showVerifyForDisable by rememberSaveable { mutableStateOf(false) }
+    var showVerifyForChange by rememberSaveable { mutableStateOf(false) }
+    var editedName by rememberSaveable(session.displayName) { mutableStateOf(session.displayName ?: "") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -571,13 +572,10 @@ fun SettingsDialog(
                                     )
                                     val syncMessage = if (session.userId == "guest") {
                                         strings.guestSyncUnavailableShort
+                                    } else if (syncState.message is SyncMessage.Error) {
+                                        strings.syncStatusError
                                     } else {
-                                        when (syncState.status) {
-                                            SyncStatus.SYNCED -> strings.syncStatusSynced
-                                            SyncStatus.SYNCING -> strings.syncStatusSyncing
-                                            SyncStatus.LOCAL_ONLY -> strings.syncStatusOffline
-                                            SyncStatus.ERROR -> strings.syncStatusError
-                                        }
+                                        syncState.resolveMessage(strings)
                                     }
                                     Text(
                                         text = syncMessage,

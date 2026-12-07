@@ -12,6 +12,7 @@ interface AppStrings {
     val syncStatusSyncing: String
     val syncStatusOffline: String
     val syncStatusError: String
+    val syncStatusDeferredTimeout: String
     val syncNow: String
     val lastSynced: String
 
@@ -428,6 +429,57 @@ interface AppStrings {
     val currencyDzd: String
     val currencyEur: String
     val currencyUsd: String
+
+    // Group U — Accessibility contentDescriptions
+    val duyuniLogoContentDescription: String
+    val backspaceContentDescription: String
+
+    // Group V — AuthManager localized error messages
+    val authErrorFirebaseNotInitialized: String
+    val authErrorNoActiveSession: String
+    val authErrorNewEmailSameAsCurrent: String
+    val authErrorGoogleOnlyAccountUseGoogle: String
+    val authErrorEmailUpdateRequestFailed: String
+    val authErrorRequiresRecentLogin: String
+    val authErrorUserNotFound: String
+    val authErrorTooManyRequests: String
+    val authErrorOperationNotAllowed: String
+    val authErrorNetworkError: String
+    val authErrorEmailVerificationSendFailed: String // format: %s
+    val authErrorUserReloadFailed: String
+    val authErrorNoEmailAssociated: String
+    val authErrorAccountCreationCancelled: String
+    val authErrorAccountCancelledDeleteFailed: String // format: %s
+    val authErrorPasswordConfirmationRequired: String
+    val authErrorPasswordReauthFailed: String
+    val authErrorNoPendingAccountChange: String
+    val authErrorInvalidGoogleCredentialType: String
+    val authErrorGooglePickerCancelled: String
+    val authErrorGoogleCredentialFetchFailed: String // format: %s
+    val authErrorGoogleCredentialBuildFailed: String // format: %s
+    val authErrorUnifiedGoogleEmailMismatch: String // format: %1$s, %2$s
+    val authErrorUnifiedUnlinkOldGoogleFailed: String // format: %s
+    val authErrorInvalidUserSessionForUnlink: String
+    val authErrorNoUserForLinking: String
+    val authErrorUnifiedGoogleAlreadyLinkedToOther: String // format: %s
+    val authErrorUnifiedNetworkLinkFailed: String
+    val authErrorUnifiedLinkFailedDetail: String // format: %s
+    val authErrorUnifiedUidMismatch: String
+    val authErrorUnifiedGoogleProviderMissingAfterLink: String
+    val authErrorUnifiedLinkedGoogleEmailMismatch: String // format: %1$s, %2$s
+    val authErrorUnifiedOldGoogleStillLinked: String // format: %s
+    val authErrorGoogleReplaceInProgress: String
+    val authErrorPasswordRequiredBeforeGoogleReplace: String
+    val authErrorGoogleProviderNotLinked: String
+    val authErrorWrongPasswordCheckNewEmail: String
+    val authErrorReplaceGoogleEmailMismatch: String // format: %1$s, %2$s
+    val authErrorReplaceGoogleAlreadyInUse: String // format: %s
+    val authErrorGoogleProviderAlreadyLinked: String
+    val authErrorGoogleCredentialInvalidOrExpired: String
+    val authErrorReplaceGoogleLinkFailedSafe: String // format: %s
+    val authErrorDisplayNameEmpty: String
+    val authErrorUnexpected: String
+    val verifyEmailSendFailed: String
 }
 
 object AppStringsProvider {
@@ -441,6 +493,7 @@ object AppStringsProvider {
         override val syncStatusSyncing = "جارٍ المزامنة..."
         override val syncStatusOffline = "محلي (أوفلاين)"
         override val syncStatusError = "محلي (أوفلاين)"
+        override val syncStatusDeferredTimeout = "تأجلت المزامنة (انتهت مهلة الشبكة)"
         override val syncNow = "مزامنة الآن"
         override val lastSynced = "آخر مزامنة: %s"
 
@@ -843,6 +896,57 @@ object AppStringsProvider {
         override val currencyDzd = "دج (دينار جزائري)"
         override val currencyEur = "EUR (يورو €)"
         override val currencyUsd = "USD (دولار $)"
+
+        // Group U — Accessibility contentDescriptions
+        override val duyuniLogoContentDescription = "شعار ديوني"
+        override val backspaceContentDescription = "مسح"
+
+        // Group V — AuthManager localized error messages
+        override val authErrorFirebaseNotInitialized = "جلسة مصادقة Firebase غير متوفرة. يرجى تسجيل الدخول مجدداً."
+        override val authErrorNoActiveSession = "لا توجد جلسة مستخدم نشطة"
+        override val authErrorNewEmailSameAsCurrent = "البريد الإلكتروني الجديد مطابق للبريد الحالي"
+        override val authErrorGoogleOnlyAccountUseGoogle = "هذا الحساب مسجل بواسطة Google ولا يحتوي على كلمة مرور. يرجى استخدام حساب Google لتحديث البريد."
+        override val authErrorEmailUpdateRequestFailed = "فشل إرسال طلب تحديث البريد الإلكتروني"
+        override val authErrorRequiresRecentLogin = "انتهت صلاحية الجلسة، يرجى إعادة تسجيل الدخول لتأكيد الهوية"
+        override val authErrorUserNotFound = "لم يتم العثور على حساب المستخدم"
+        override val authErrorTooManyRequests = "تم حظر الطلبات مؤقتاً بسبب كثرة المحاولات. يرجى الانتظار والمحاولة لاحقاً"
+        override val authErrorOperationNotAllowed = "عملية تحديث البريد غير مفعلة في إعدادات Firebase Console"
+        override val authErrorNetworkError = "تعذر الاتصال بالشبكة، يرجى التحقق من اتصالك بالإنترنت"
+        override val authErrorEmailVerificationSendFailed = "فشل إرسال رابط تأكيد التحديث: %s"
+        override val authErrorUserReloadFailed = "فشل تحديث بيانات المستخدم من الخادم"
+        override val authErrorNoEmailAssociated = "لا يوجد بريد إلكتروني مرتبط بالحساب"
+        override val authErrorAccountCreationCancelled = "تم إلغاء إنشاء حساب جديد"
+        override val authErrorAccountCancelledDeleteFailed = "تم إلغاء إنشاء الحساب ولكن تعذر حذف حساب Firebase الجديد: %s"
+        override val authErrorPasswordConfirmationRequired = "يرجى إدخال كلمة المرور لتأكيد الهوية"
+        override val authErrorPasswordReauthFailed = "فشل تأكيد كلمة المرور الحالية"
+        override val authErrorNoPendingAccountChange = "لا توجد عملية تغيير حساب قيد الانتظار"
+        override val authErrorInvalidGoogleCredentialType = "نوع بيانات اعتماد Google غير صالح"
+        override val authErrorGooglePickerCancelled = "تم إلغاء اختيار حساب Google من قبل المستخدم"
+        override val authErrorGoogleCredentialFetchFailed = "تعذر الحصول على اعتماد Google: %s"
+        override val authErrorGoogleCredentialBuildFailed = "فشل إنشاء بيانات اعتماد Google: %s"
+        override val authErrorUnifiedGoogleEmailMismatch = "بريد حساب Google المختار (%1\$s) لا يطابق البريد المؤكد للعملية (%2\$s). يرجى اختيار حساب Google المطابق حصراً."
+        override val authErrorUnifiedUnlinkOldGoogleFailed = "فشل فك ارتباط حساب Google القديم: %s"
+        override val authErrorInvalidUserSessionForUnlink = "جلسة المستخدم غير صالحة لفك ارتباط Google"
+        override val authErrorNoUserForLinking = "لا يتوفر كائن مستخدم لتنفيذ عملية الربط"
+        override val authErrorUnifiedGoogleAlreadyLinkedToOther = "حساب Google المختار مرتبط بالفعل بحساب Duyuni آخر ولا يمكن دمجه. تم الإبقاء على حسابك بكلمة المرور بالبريد الجديد (%s)."
+        override val authErrorUnifiedNetworkLinkFailed = "تعذر الاتصال بالشبكة لإتمام ربط حساب Google الجديد. حسابك متاح بكلمة المرور، ويمكنك إعادة المحاولة لاحقاً."
+        override val authErrorUnifiedLinkFailedDetail = "تعذر إتمام ربط حساب Google: %s"
+        override val authErrorUnifiedUidMismatch = "خطأ حرج: تغير معرّف الحساب بعد الربط"
+        override val authErrorUnifiedGoogleProviderMissingAfterLink = "فشل التحقق: مزود Google غير موجود بعد عملية الربط"
+        override val authErrorUnifiedLinkedGoogleEmailMismatch = "بريد مزود Google المرتبط (%1\$s) لا يطابق بريد حساب Google الجديد (%2\$s)"
+        override val authErrorUnifiedOldGoogleStillLinked = "خطأ: مزود Google القديم (%s) ما زال مرتبطاً بالحساب!"
+        override val authErrorGoogleReplaceInProgress = "عملية ربط حساب Google جارية بالفعل، يرجى الانتظار"
+        override val authErrorPasswordRequiredBeforeGoogleReplace = "يجب تعيين كلمة مرور للحساب أولاً قبل استبدال حساب Google"
+        override val authErrorGoogleProviderNotLinked = "الحساب الحالي غير مرتبط بحساب Google"
+        override val authErrorWrongPasswordCheckNewEmail = "كلمة المرور غير صحيحة، يرجى التأكد من كلمة مرور البريد الجديد"
+        override val authErrorReplaceGoogleEmailMismatch = "الحساب المختار (%1\$s) لا يطابق بريد الحساب الحالي (%2\$s). يجب اختيار حساب Google المطابق للبريد الجديد حصراً."
+        override val authErrorReplaceGoogleAlreadyInUse = "حساب Google الجديد (%s) مرتبط بالفعل بحساب Firebase آخر في هذا المشروع ولا يمكن ربطه تلقائياً. تم الإبقاء على تسجيل الدخول عبر البريد وكلمة المرور."
+        override val authErrorGoogleProviderAlreadyLinked = "مزود Google مرتبط بالفعل بهذا الحساب."
+        override val authErrorGoogleCredentialInvalidOrExpired = "بيانات اعتماد Google غير صالحة أو منتهية الصلاحية، يرجى المحاولة مرة أخرى."
+        override val authErrorReplaceGoogleLinkFailedSafe = "تعذر إتمام ربط حساب Google الجديد: %s. يمكنك الاستمرار في استخدام البريد وكلمة المرور بأمان."
+        override val authErrorDisplayNameEmpty = "لا يمكن أن يكون الاسم فارغاً"
+        override val authErrorUnexpected = "حدث خطأ غير متوقع"
+        override val verifyEmailSendFailed = "فشل إرسال رسالة التحقق"
     }
 
     val English: AppStrings = object : AppStrings {
@@ -854,6 +958,7 @@ object AppStringsProvider {
         override val syncStatusSyncing = "Syncing..."
         override val syncStatusOffline = "Offline"
         override val syncStatusError = "Offline"
+        override val syncStatusDeferredTimeout = "Sync deferred (network timeout)"
         override val syncNow = "Sync Now"
         override val lastSynced = "Last synced: %s"
 
@@ -1256,6 +1361,57 @@ object AppStringsProvider {
         override val currencyDzd = "DZD (Algerian Dinar)"
         override val currencyEur = "EUR (Euro €)"
         override val currencyUsd = "USD (Dollar $)"
+
+        // Group U — Accessibility contentDescriptions
+        override val duyuniLogoContentDescription = "Duyuni Logo"
+        override val backspaceContentDescription = "Backspace"
+
+        // Group V — AuthManager localized error messages
+        override val authErrorFirebaseNotInitialized = "Firebase authentication session unavailable. Please sign in again."
+        override val authErrorNoActiveSession = "No active user session"
+        override val authErrorNewEmailSameAsCurrent = "The new email matches your current email"
+        override val authErrorGoogleOnlyAccountUseGoogle = "This account is signed in with Google and has no password. Please use Google to update your email."
+        override val authErrorEmailUpdateRequestFailed = "Failed to send email update request"
+        override val authErrorRequiresRecentLogin = "Your session expired. Please sign in again to verify your identity."
+        override val authErrorUserNotFound = "User account not found"
+        override val authErrorTooManyRequests = "Requests temporarily blocked due to too many attempts. Please wait and try again later."
+        override val authErrorOperationNotAllowed = "Email update is not enabled in Firebase Console settings"
+        override val authErrorNetworkError = "Network connection failed. Please check your internet connection."
+        override val authErrorEmailVerificationSendFailed = "Failed to send verification link: %s"
+        override val authErrorUserReloadFailed = "Failed to refresh user data from server"
+        override val authErrorNoEmailAssociated = "No email address is associated with this account"
+        override val authErrorAccountCreationCancelled = "New account creation cancelled"
+        override val authErrorAccountCancelledDeleteFailed = "Account creation was cancelled, but deleting the new Firebase account failed: %s"
+        override val authErrorPasswordConfirmationRequired = "Please enter your password to verify identity"
+        override val authErrorPasswordReauthFailed = "Failed to verify current password"
+        override val authErrorNoPendingAccountChange = "No pending account change operation"
+        override val authErrorInvalidGoogleCredentialType = "Invalid Google credential type"
+        override val authErrorGooglePickerCancelled = "Google account selection was cancelled"
+        override val authErrorGoogleCredentialFetchFailed = "Could not obtain Google credential: %s"
+        override val authErrorGoogleCredentialBuildFailed = "Failed to build Google credential: %s"
+        override val authErrorUnifiedGoogleEmailMismatch = "Selected Google account (%1\$s) does not match the confirmed email (%2\$s). Please select only the matching Google account."
+        override val authErrorUnifiedUnlinkOldGoogleFailed = "Failed to unlink old Google account: %s"
+        override val authErrorInvalidUserSessionForUnlink = "Invalid user session for unlinking Google"
+        override val authErrorNoUserForLinking = "No user available to perform linking"
+        override val authErrorUnifiedGoogleAlreadyLinkedToOther = "Selected Google account is already linked to another Duyuni account and cannot be merged. Your account remains active with password on the new email (%s)."
+        override val authErrorUnifiedNetworkLinkFailed = "Network connection failed while linking the new Google account. Your account remains accessible with password; try again later."
+        override val authErrorUnifiedLinkFailedDetail = "Could not complete Google account linking: %s"
+        override val authErrorUnifiedUidMismatch = "Critical error: Account UID changed after linking"
+        override val authErrorUnifiedGoogleProviderMissingAfterLink = "Verification failed: Google provider is missing after linking"
+        override val authErrorUnifiedLinkedGoogleEmailMismatch = "Linked Google provider email (%1\$s) does not match the new Google account (%2\$s)"
+        override val authErrorUnifiedOldGoogleStillLinked = "Error: Old Google provider (%s) is still linked to the account!"
+        override val authErrorGoogleReplaceInProgress = "Google account linking is already in progress, please wait"
+        override val authErrorPasswordRequiredBeforeGoogleReplace = "Please set a password for this account before replacing the Google account"
+        override val authErrorGoogleProviderNotLinked = "This account is not linked to a Google account"
+        override val authErrorWrongPasswordCheckNewEmail = "Incorrect password. Please check the password for your new email."
+        override val authErrorReplaceGoogleEmailMismatch = "Selected account (%1\$s) does not match current account email (%2\$s). You must select the Google account matching the new email only."
+        override val authErrorReplaceGoogleAlreadyInUse = "The new Google account (%s) is already linked to another Firebase account and cannot be linked automatically. Email and password sign-in remains active."
+        override val authErrorGoogleProviderAlreadyLinked = "Google provider is already linked to this account."
+        override val authErrorGoogleCredentialInvalidOrExpired = "Google credentials are invalid or expired. Please try again."
+        override val authErrorReplaceGoogleLinkFailedSafe = "Could not complete linking the new Google account: %s. You can safely continue using email and password."
+        override val authErrorDisplayNameEmpty = "Display name cannot be empty"
+        override val authErrorUnexpected = "An unexpected error occurred"
+        override val verifyEmailSendFailed = "Failed to send verification email"
     }
 
     val French: AppStrings = object : AppStrings {
@@ -1267,6 +1423,7 @@ object AppStringsProvider {
         override val syncStatusSyncing = "Synchronisation..."
         override val syncStatusOffline = "Hors ligne"
         override val syncStatusError = "Hors ligne"
+        override val syncStatusDeferredTimeout = "Synchronisation différée (délai réseau)"
         override val syncNow = "Synchroniser maintenant"
         override val lastSynced = "Dernière synchro : %s"
 
@@ -1669,6 +1826,57 @@ object AppStringsProvider {
         override val currencyDzd = "DZD (Dinar algérien)"
         override val currencyEur = "EUR (Euro €)"
         override val currencyUsd = "USD (Dollar $)"
+
+        // Group U — Accessibility contentDescriptions
+        override val duyuniLogoContentDescription = "Logo Duyuni"
+        override val backspaceContentDescription = "Effacer"
+
+        // Group V — AuthManager localized error messages
+        override val authErrorFirebaseNotInitialized = "Session d'authentification Firebase indisponible. Veuillez vous reconnecter."
+        override val authErrorNoActiveSession = "Aucune session utilisateur active"
+        override val authErrorNewEmailSameAsCurrent = "Le nouvel e-mail est identique à l'e-mail actuel"
+        override val authErrorGoogleOnlyAccountUseGoogle = "Ce compte utilise Google et n'a pas de mot de passe. Veuillez utiliser Google pour modifier votre e-mail."
+        override val authErrorEmailUpdateRequestFailed = "Échec de l'envoi de la demande de mise à jour de l'e-mail"
+        override val authErrorRequiresRecentLogin = "Session expirée. Veuillez vous reconnecter pour confirmer votre identité."
+        override val authErrorUserNotFound = "Compte utilisateur introuvable"
+        override val authErrorTooManyRequests = "Requêtes temporairement bloquées suite à trop de tentatives. Veuillez réessayer plus tard."
+        override val authErrorOperationNotAllowed = "La modification d'e-mail n'est pas activée dans les paramètres Firebase Console"
+        override val authErrorNetworkError = "Échec de la connexion réseau. Veuillez vérifier votre connexion Internet."
+        override val authErrorEmailVerificationSendFailed = "Échec de l'envoi du lien de confirmation : %s"
+        override val authErrorUserReloadFailed = "Échec de l'actualisation des données utilisateur depuis le serveur"
+        override val authErrorNoEmailAssociated = "Aucune adresse e-mail associée à ce compte"
+        override val authErrorAccountCreationCancelled = "Création du nouveau compte annulée"
+        override val authErrorAccountCancelledDeleteFailed = "Création annulée, mais la suppression du nouveau compte Firebase a échoué : %s"
+        override val authErrorPasswordConfirmationRequired = "Veuillez saisir votre mot de passe pour confirmer votre identité"
+        override val authErrorPasswordReauthFailed = "Échec de la vérification du mot de passe actuel"
+        override val authErrorNoPendingAccountChange = "Aucune opération de changement de compte en attente"
+        override val authErrorInvalidGoogleCredentialType = "Type d'identifiant Google invalide"
+        override val authErrorGooglePickerCancelled = "Sélection du compte Google annulée par l'utilisateur"
+        override val authErrorGoogleCredentialFetchFailed = "Impossible d'obtenir l'identifiant Google : %s"
+        override val authErrorGoogleCredentialBuildFailed = "Échec de la création de l'identifiant Google : %s"
+        override val authErrorUnifiedGoogleEmailMismatch = "Le compte Google sélectionné (%1\$s) ne correspond pas à l'e-mail confirmé (%2\$s). Veuillez choisir uniquement le compte correspondant."
+        override val authErrorUnifiedUnlinkOldGoogleFailed = "Échec de la dissociation de l'ancien compte Google : %s"
+        override val authErrorInvalidUserSessionForUnlink = "Session utilisateur invalide pour dissocier Google"
+        override val authErrorNoUserForLinking = "Aucun utilisateur disponible pour effectuer la liaison"
+        override val authErrorUnifiedGoogleAlreadyLinkedToOther = "Le compte Google sélectionné est déjà lié à un autre compte Duyuni et ne peut pas être fusionné. Votre compte reste actif avec mot de passe sur le nouvel e-mail (%s)."
+        override val authErrorUnifiedNetworkLinkFailed = "Échec réseau lors de la liaison du nouveau compte Google. Votre compte reste accessible par mot de passe ; réessayez plus tard."
+        override val authErrorUnifiedLinkFailedDetail = "Impossible de finaliser la liaison Google : %s"
+        override val authErrorUnifiedUidMismatch = "Erreur critique : l'UID du compte a changé après la liaison"
+        override val authErrorUnifiedGoogleProviderMissingAfterLink = "Échec de vérification : le fournisseur Google est absent après la liaison"
+        override val authErrorUnifiedLinkedGoogleEmailMismatch = "L'e-mail Google lié (%1\$s) ne correspond pas au nouveau compte Google (%2\$s)"
+        override val authErrorUnifiedOldGoogleStillLinked = "Erreur : l'ancien fournisseur Google (%s) est toujours lié au compte !"
+        override val authErrorGoogleReplaceInProgress = "Le remplacement du compte Google est déjà en cours, veuillez patienter"
+        override val authErrorPasswordRequiredBeforeGoogleReplace = "Veuillez définir un mot de passe avant de remplacer le compte Google"
+        override val authErrorGoogleProviderNotLinked = "Ce compte n'est pas lié à un compte Google"
+        override val authErrorWrongPasswordCheckNewEmail = "Mot de passe incorrect. Veuillez vérifier le mot de passe du nouvel e-mail."
+        override val authErrorReplaceGoogleEmailMismatch = "Le compte sélectionné (%1\$s) ne correspond pas à l'e-mail actuel (%2\$s). Vous devez choisir le compte Google correspondant au nouvel e-mail."
+        override val authErrorReplaceGoogleAlreadyInUse = "Le nouveau compte Google (%s) est déjà lié à un autre compte Firebase et ne peut pas être lié automatiquement. La connexion par e-mail et mot de passe reste active."
+        override val authErrorGoogleProviderAlreadyLinked = "Le fournisseur Google est déjà lié à ce compte."
+        override val authErrorGoogleCredentialInvalidOrExpired = "Les identifiants Google sont invalides ou expirés. Veuillez réessayer."
+        override val authErrorReplaceGoogleLinkFailedSafe = "Impossible de finaliser la liaison du nouveau compte Google : %s. Vous pouvez continuer à utiliser votre e-mail et mot de passe en toute sécurité."
+        override val authErrorDisplayNameEmpty = "Le nom d'affichage ne peut pas être vide"
+        override val authErrorUnexpected = "Une erreur inattendue s'est produite"
+        override val verifyEmailSendFailed = "Échec de l'envoi de l'e-mail de vérification"
     }
 
     fun get(langCode: String): AppStrings {

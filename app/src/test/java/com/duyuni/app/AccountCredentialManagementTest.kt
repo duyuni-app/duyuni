@@ -11,11 +11,15 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import com.duyuni.app.data.AuthError
+import com.duyuni.app.data.AuthException
 import com.duyuni.app.data.AuthManager
 import com.duyuni.app.data.EmailUpdateResult
 import com.duyuni.app.data.SyncState
 import com.duyuni.app.data.SyncStatus
 import com.duyuni.app.data.UserSession
+import com.duyuni.app.util.AppStringsProvider
+import com.duyuni.app.util.AuthErrorResolver
 import com.duyuni.app.ui.dialogs.ChangeEmailDialog
 import com.duyuni.app.ui.dialogs.ManagePasswordDialog
 import com.duyuni.app.ui.dialogs.SettingsDialog
@@ -862,8 +866,10 @@ class AccountCredentialManagementTest {
 
         val result = authManager.updateEmailWithPassword("taken@example.com", "Password123")
         assertTrue("Collision must fail", result.isFailure)
-        val exMsg = result.exceptionOrNull()?.message.orEmpty()
-        assertTrue("Error message must indicate email is already in use", exMsg.contains("مستخدم بالفعل"))
+        val ex = result.exceptionOrNull() as? AuthException
+        assertEquals("Error code must indicate email is already in use", AuthError.EMAIL_ALREADY_IN_USE, ex?.error)
+        val resolvedAr = AuthErrorResolver.resolve(result.exceptionOrNull(), AppStringsProvider.Arabic)
+        assertTrue("Resolved Arabic message must indicate email is already in use", resolvedAr.contains("مستخدم بالفعل"))
         assertNull("Pending email must not be set on collision", authManager.getPendingEmail())
     }
 
@@ -1051,7 +1057,7 @@ class AccountCredentialManagementTest {
             val dummySession = UserSession("uid_1", "test@test.com", "Test User", null, false, true)
             SettingsDialog(
                 session = dummySession,
-                syncState = SyncState(SyncStatus.SYNCED, null, "Synced"),
+                syncState = SyncState(SyncStatus.SYNCED),
                 currentLanguage = "ar",
                 onLanguageSelected = {},
                 onDismiss = {},
@@ -1095,7 +1101,7 @@ class AccountCredentialManagementTest {
             val dummySession = UserSession("uid_123", "oldemail@test.com", "Test User", null, false, true)
             SettingsDialog(
                 session = dummySession,
-                syncState = SyncState(SyncStatus.SYNCED, null, "Synced"),
+                syncState = SyncState(SyncStatus.SYNCED),
                 currentLanguage = "ar",
                 onLanguageSelected = {},
                 onDismiss = {},
@@ -1416,8 +1422,10 @@ class AccountCredentialManagementTest {
         })
 
         assertTrue("Sign in must return failure when deletion fails", result.isFailure)
-        val errorMsg = result.exceptionOrNull()?.message
-        assertTrue("Must report error message when deletion fails", errorMsg?.contains("تعذر حذف حساب Firebase الجديد") == true)
+        val ex = result.exceptionOrNull() as? AuthException
+        assertEquals("Must return ACCOUNT_CANCELLED_DELETE_FAILED", AuthError.ACCOUNT_CANCELLED_DELETE_FAILED, ex?.error)
+        val resolvedAr = AuthErrorResolver.resolve(result.exceptionOrNull(), AppStringsProvider.Arabic)
+        assertTrue("Must resolve localized error message when deletion fails", resolvedAr.contains("تعذر حذف حساب Firebase الجديد"))
         assertNull(authManager.currentSession.value)
     }
 
@@ -1612,8 +1620,10 @@ class AccountCredentialManagementTest {
         val result = authManager.completeUnifiedGoogleReplacement(context)
 
         assertTrue("Must fail when credential already in use", result.isFailure)
-        val exMsg = result.exceptionOrNull()?.message
-        assertTrue(exMsg?.contains("مرتبط بالفعل بحساب Duyuni آخر") == true)
+        val ex = result.exceptionOrNull() as? AuthException
+        assertEquals(AuthError.UNIFIED_GOOGLE_ALREADY_LINKED_TO_OTHER, ex?.error)
+        val resolvedAr = AuthErrorResolver.resolve(result.exceptionOrNull(), AppStringsProvider.Arabic)
+        assertTrue(resolvedAr.contains("مرتبط بالفعل بحساب Duyuni آخر"))
         assertEquals(primaryUid, authManager.currentSession.value?.userId)
     }
 
@@ -1642,8 +1652,10 @@ class AccountCredentialManagementTest {
         val result = authManager.completeUnifiedGoogleReplacement(context)
 
         assertTrue(result.isFailure)
-        val exMsg = result.exceptionOrNull()?.message
-        assertTrue(exMsg?.contains("لا يطابق البريد المؤكد للعملية") == true)
+        val ex = result.exceptionOrNull() as? AuthException
+        assertEquals(AuthError.UNIFIED_GOOGLE_EMAIL_MISMATCH, ex?.error)
+        val resolvedAr = AuthErrorResolver.resolve(result.exceptionOrNull(), AppStringsProvider.Arabic)
+        assertTrue(resolvedAr.contains("لا يطابق البريد المؤكد للعملية"))
         assertFalse("Unlinker must not be called on mismatch", unlinkCalled)
         assertEquals(primaryUid, authManager.currentSession.value?.userId)
     }
@@ -2048,7 +2060,9 @@ class AccountCredentialManagementTest {
 
         val result = authManager.completeUnifiedGoogleReplacement(context)
         assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull()?.message?.contains("مرتبط بالفعل بحساب Duyuni آخر") == true)
+        val ex = result.exceptionOrNull() as? AuthException
+        assertEquals(AuthError.UNIFIED_GOOGLE_ALREADY_LINKED_TO_OTHER, ex?.error)
+        assertTrue(AuthErrorResolver.resolve(result.exceptionOrNull(), AppStringsProvider.Arabic).contains("مرتبط بالفعل بحساب Duyuni آخر"))
         assertTrue("Pending unified state preserved", authManager.isPendingUnifiedAccountChange())
         assertEquals(verifiedEmail, authManager.getPendingEmail())
     }
@@ -2086,7 +2100,9 @@ class AccountCredentialManagementTest {
         val result = authManager.completeUnifiedGoogleReplacement(context)
         assertTrue(result.isFailure)
         assertFalse("Link must not be attempted if unlink fails", linkAttempted)
-        assertTrue(result.exceptionOrNull()?.message?.contains("فشل فك ارتباط حساب Google القديم") == true)
+        val ex = result.exceptionOrNull() as? AuthException
+        assertEquals(AuthError.UNIFIED_UNLINK_OLD_GOOGLE_FAILED, ex?.error)
+        assertTrue(AuthErrorResolver.resolve(result.exceptionOrNull(), AppStringsProvider.Arabic).contains("فشل فك ارتباط حساب Google القديم"))
         assertTrue("Pending unified state preserved", authManager.isPendingUnifiedAccountChange())
         assertEquals(verifiedEmail, authManager.getPendingEmail())
     }
@@ -2124,7 +2140,9 @@ class AccountCredentialManagementTest {
 
         val result = authManager.completeUnifiedGoogleReplacement(context)
         assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull()?.message?.contains("تعذر الاتصال بالشبكة") == true)
+        val ex = result.exceptionOrNull() as? AuthException
+        assertEquals(AuthError.UNIFIED_NETWORK_LINK_FAILED, ex?.error)
+        assertTrue(AuthErrorResolver.resolve(result.exceptionOrNull(), AppStringsProvider.Arabic).contains("تعذر الاتصال بالشبكة"))
         assertTrue("Pending unified state preserved", authManager.isPendingUnifiedAccountChange())
         assertEquals(verifiedEmail, authManager.getPendingEmail())
     }

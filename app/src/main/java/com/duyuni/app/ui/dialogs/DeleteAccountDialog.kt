@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,10 +70,10 @@ fun DeleteAccountDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var password by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
+    var password by rememberSaveable { mutableStateOf("") }
+    var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = {
@@ -185,8 +186,11 @@ fun DeleteAccountDialog(
                                         val result = onDeleteWithPassword(password)
                                         isLoading = false
                                         if (result.isFailure) {
-                                            errorMessage = result.exceptionOrNull()?.localizedMessage
-                                                ?: strings.errorGenericDelete
+                                            errorMessage = com.duyuni.app.util.AuthErrorResolver.resolve(
+                                                result.exceptionOrNull(),
+                                                strings,
+                                                strings.errorGenericDelete
+                                            )
                                         } else {
                                             onDismiss()
                                         }
@@ -239,13 +243,21 @@ fun DeleteAccountDialog(
                             if (result.isFailure) {
                                 val ex = result.exceptionOrNull()
                                 errorMessage = if (isGoogleUser) {
-                                    if (ex != null && (ex.javaClass.simpleName.contains("Cancel", ignoreCase = true) || ex.message?.contains("cancel", ignoreCase = true) == true)) {
+                                    if (ex != null && (ex is androidx.credentials.exceptions.GetCredentialCancellationException || ex.javaClass.simpleName.contains("Cancel", ignoreCase = true) || ex.message?.contains("cancel", ignoreCase = true) == true)) {
                                         strings.errorGoogleSignInCancelled
                                     } else {
-                                        ex?.localizedMessage ?: strings.errorGoogleSignInFailed
+                                        com.duyuni.app.util.AuthErrorResolver.resolve(
+                                            ex,
+                                            strings,
+                                            strings.errorGoogleSignInFailed
+                                        )
                                     }
                                 } else {
-                                    ex?.localizedMessage ?: strings.errorGenericDelete
+                                    com.duyuni.app.util.AuthErrorResolver.resolve(
+                                        ex,
+                                        strings,
+                                        strings.errorGenericDelete
+                                    )
                                 }
                             } else {
                                 onDismiss()

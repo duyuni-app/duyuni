@@ -220,7 +220,7 @@ fun EmailVerificationScreen(
                                 statusMessage = if (success) {
                                     strings.verifyEmailSentSuccess
                                 } else {
-                                    "Failed to send email"
+                                    strings.verifyEmailSendFailed
                                 }
                             }
                         },

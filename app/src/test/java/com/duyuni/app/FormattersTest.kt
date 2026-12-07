@@ -2,6 +2,7 @@ package com.duyuni.app
 
 import com.duyuni.app.model.DueState
 import com.duyuni.app.util.AmountInput
+import com.duyuni.app.util.AppStringsProvider
 import com.duyuni.app.util.Formatters
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -233,5 +234,22 @@ class FormattersTest {
             "12.35",
             12.345.toBigDecimal().setScale(2, RoundingMode.HALF_UP).toPlainString()
         )
+    }
+
+    @Test
+    fun getDueStatusText_usesWesternDigitsEvenUnderArabicLocale() {
+        val originalLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale("ar", "DZ"))
+            val arOverdue = Formatters.getDueStatusText(DueState.OVERDUE, 5L, null, AppStringsProvider.Arabic)
+            val arUpcoming = Formatters.getDueStatusText(DueState.UPCOMING, 12L, null, AppStringsProvider.Arabic)
+            val frUpcoming = Formatters.getDueStatusText(DueState.UPCOMING, 7L, null, AppStringsProvider.French)
+
+            assertEquals("متأخر بـ 5 أيام", arOverdue)
+            assertEquals("مستحق بعد 12 أيام", arUpcoming)
+            assertEquals("Dû dans 7 jours", frUpcoming)
+        } finally {
+            Locale.setDefault(originalLocale)
+        }
     }
 }

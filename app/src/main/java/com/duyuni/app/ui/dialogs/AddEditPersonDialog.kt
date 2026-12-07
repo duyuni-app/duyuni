@@ -38,7 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,12 +64,12 @@ fun AddEditPersonDialog(
     val context = LocalContext.current
     val strings = LocalStrings.current
 
-    var firstName by remember { mutableStateOf(personToEdit?.firstName ?: "") }
-    var lastName by remember { mutableStateOf(personToEdit?.lastName ?: "") }
-    var phoneNumber by remember { mutableStateOf(personToEdit?.phoneNumber ?: "") }
-    var notes by remember { mutableStateOf(personToEdit?.notes ?: "") }
-    var firstNameError by remember { mutableStateOf<String?>(null) }
-    var showPermissionDeniedDialog by remember { mutableStateOf(false) }
+    var firstName by rememberSaveable { mutableStateOf(personToEdit?.firstName ?: "") }
+    var lastName by rememberSaveable { mutableStateOf(personToEdit?.lastName ?: "") }
+    var phoneNumber by rememberSaveable { mutableStateOf(personToEdit?.phoneNumber ?: "") }
+    var notes by rememberSaveable { mutableStateOf(personToEdit?.notes ?: "") }
+    var firstNameError by rememberSaveable { mutableStateOf<String?>(null) }
+    var showPermissionDeniedDialog by rememberSaveable { mutableStateOf(false) }
 
     // Contact Picker Launcher (Method 1 - Individual contact pick)
     // Only imports the single contact selected by the user, preserving privacy.

@@ -9,6 +9,7 @@ import com.duyuni.app.DainApplication
 import com.duyuni.app.data.AppLockManager
 import com.duyuni.app.data.AppLockStore
 import com.duyuni.app.data.AppUpdateManager
+import com.duyuni.app.data.AuthError
 import com.duyuni.app.data.AuthState
 import com.duyuni.app.data.SyncState
 import com.duyuni.app.data.SyncStatus
@@ -22,6 +23,7 @@ import com.duyuni.app.model.Person
 import com.duyuni.app.model.PersonWithBalance
 import com.duyuni.app.model.TransactionType
 import com.duyuni.app.model.TransactionWithRepayments
+import com.duyuni.app.util.AuthErrorResolver
 import com.duyuni.app.util.Formatters
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -614,7 +616,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (state.status == SyncStatus.SYNCED) {
                 _snackbarEvent.emit(curStrings().successSyncComplete)
             } else if (state.status == SyncStatus.ERROR) {
-                _snackbarEvent.emit(String.format(curStrings().errorSyncFailed, state.message ?: ""))
+                _snackbarEvent.emit(String.format(curStrings().errorSyncFailed, state.resolveMessage(curStrings())))
             }
         }
     }
@@ -628,7 +630,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 syncNow()
                 onComplete(true, null)
             } else {
-                val errMsg = res.exceptionOrNull()?.localizedMessage ?: curStrings().errorSignInFailed
+                val errMsg = AuthErrorResolver.resolve(res.exceptionOrNull(), curStrings(), curStrings().errorSignInFailed)
                 _snackbarEvent.emit(errMsg)
                 onComplete(false, errMsg)
             }
@@ -644,7 +646,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 syncNow()
                 onComplete(true, null)
             } else {
-                val errMsg = res.exceptionOrNull()?.localizedMessage ?: curStrings().errorSignUpFailed
+                val errMsg = AuthErrorResolver.resolve(res.exceptionOrNull(), curStrings(), curStrings().errorSignUpFailed)
                 _snackbarEvent.emit(errMsg)
                 onComplete(false, errMsg)
             }
@@ -681,11 +683,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val isCancelled = ex is GetCredentialCancellationException ||
                     ex?.cause is GetCredentialCancellationException
                 val errMsg = if (isCancelled) {
-                    curStrings().googleSignInCancelled
+                    if (ex?.message == AuthError.ACCOUNT_CREATION_CANCELLED.name) {
+                        curStrings().authErrorAccountCreationCancelled
+                    } else {
+                        curStrings().googleSignInCancelled
+                    }
                 } else {
-                    ex?.message?.takeIf { it.isNotBlank() }
-                        ?: ex?.localizedMessage?.takeIf { it.isNotBlank() }
-                        ?: curStrings().googleSignInFailed
+                    AuthErrorResolver.resolve(ex, curStrings(), curStrings().googleSignInFailed)
                 }
                 if (isCancelled) {
                     android.util.Log.i("GoogleAuth", "Google Sign-In cancelled in MainViewModel")
@@ -719,7 +723,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _snackbarEvent.emit(curStrings().verifyEmailSentSuccess)
                 onComplete(true)
             } else {
-                _snackbarEvent.emit(res.exceptionOrNull()?.localizedMessage ?: "Error")
+                _snackbarEvent.emit(
+                    AuthErrorResolver.resolve(
+                        res.exceptionOrNull(),
+                        curStrings(),
+                        curStrings().verifyEmailSendFailed
+                    )
+                )
                 onComplete(false)
             }
         }
@@ -732,7 +742,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _snackbarEvent.emit(curStrings().nameUpdatedSuccess)
                 onComplete(true)
             } else {
-                _snackbarEvent.emit(res.exceptionOrNull()?.localizedMessage ?: "Error")
+                _snackbarEvent.emit(
+                    AuthErrorResolver.resolve(
+                        res.exceptionOrNull(),
+                        curStrings(),
+                        curStrings().authErrorUnexpected
+                    )
+                )
                 onComplete(false)
             }
         }
@@ -810,7 +826,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             showConfirmGoogleLinkDialog.value = false
             _snackbarEvent.emit(curStrings().successEmailChanged)
         } else {
-            val err = res.exceptionOrNull()?.localizedMessage ?: res.exceptionOrNull()?.message ?: curStrings().errorUnifiedLinkFailed
+            val err = AuthErrorResolver.resolve(res.exceptionOrNull(), curStrings(), curStrings().errorUnifiedLinkFailed)
             confirmGoogleLinkError.value = err
             _snackbarEvent.emit(err)
         }
@@ -872,7 +888,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (res.isSuccess) {
             _snackbarEvent.emit(curStrings().successGoogleLinked)
         } else {
-            val err = res.exceptionOrNull()?.localizedMessage ?: res.exceptionOrNull()?.message ?: curStrings().errorGoogleReplaceFailed
+            val err = AuthErrorResolver.resolve(res.exceptionOrNull(), curStrings(), curStrings().errorGoogleReplaceFailed)
             _snackbarEvent.emit(err)
         }
         return res

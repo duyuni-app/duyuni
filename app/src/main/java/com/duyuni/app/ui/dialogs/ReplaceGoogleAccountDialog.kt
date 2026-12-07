@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,10 +52,10 @@ fun ReplaceGoogleAccountDialog(
     val strings = LocalStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var passwordConfirmation by remember { mutableStateOf("") }
+    var passwordConfirmation by rememberSaveable { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var successMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var successMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = {
@@ -178,9 +179,11 @@ fun ReplaceGoogleAccountDialog(
                             if (result.isSuccess) {
                                 successMessage = strings.successGoogleLinked
                             } else {
-                                errorMessage = result.exceptionOrNull()?.localizedMessage
-                                    ?: result.exceptionOrNull()?.message
-                                    ?: strings.errorGoogleReplaceFailed
+                                errorMessage = com.duyuni.app.util.AuthErrorResolver.resolve(
+                                    result.exceptionOrNull(),
+                                    strings,
+                                    strings.errorGoogleReplaceFailed
+                                )
                             }
                         }
                     },

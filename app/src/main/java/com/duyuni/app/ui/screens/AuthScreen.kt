@@ -52,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,12 +132,12 @@ fun AuthScreen(
     val context = LocalContext.current
     val isDark = isSystemInDarkTheme()
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Sign In, 1 = Sign Up
-    var email by remember(initialEmail) { mutableStateOf(initialEmail) }
-    var password by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Sign In, 1 = Sign Up
+    var email by rememberSaveable(initialEmail) { mutableStateOf(initialEmail) }
+    var password by rememberSaveable { mutableStateOf("") }
+    var confirmPassword by rememberSaveable { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Duyuni Brand Colors for background accents (Deep purple & sky blue)
     val brandNavy = if (isDark) Color(0xFFA78BFA) else Color(0xFF6D28D9)

@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,10 +62,10 @@ fun AppLockRecoveryDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var password by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
+    var password by rememberSaveable { mutableStateOf("") }
+    var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = {
@@ -124,8 +125,11 @@ fun AppLockRecoveryDialog(
                                     if (result.isSuccess) {
                                         onSuccess()
                                     } else {
-                                        errorMessage = result.exceptionOrNull()?.message
-                                            ?: strings.appLockRecoveryFailed
+                                        errorMessage = com.duyuni.app.util.AuthErrorResolver.resolve(
+                                            result.exceptionOrNull(),
+                                            strings,
+                                            strings.appLockRecoveryFailed
+                                        )
                                     }
                                 }
                             }
@@ -183,8 +187,11 @@ fun AppLockRecoveryDialog(
                                         if (result.isSuccess) {
                                             onSuccess()
                                         } else {
-                                            errorMessage = result.exceptionOrNull()?.message
-                                                ?: strings.appLockRecoveryFailed
+                                            errorMessage = com.duyuni.app.util.AuthErrorResolver.resolve(
+                                                result.exceptionOrNull(),
+                                                strings,
+                                                strings.appLockRecoveryFailed
+                                            )
                                         }
                                     }
                                 }
@@ -214,8 +221,11 @@ fun AppLockRecoveryDialog(
                                     if (result.isSuccess) {
                                         onSuccess()
                                     } else {
-                                        errorMessage = result.exceptionOrNull()?.message
-                                            ?: strings.appLockRecoveryFailed
+                                        errorMessage = com.duyuni.app.util.AuthErrorResolver.resolve(
+                                            result.exceptionOrNull(),
+                                            strings,
+                                            strings.appLockRecoveryFailed
+                                        )
                                     }
                                 }
                             }

@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,12 +78,12 @@ fun ChangeEmailDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var newEmail by remember { mutableStateOf("") }
-    var currentPassword by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
+    var newEmail by rememberSaveable { mutableStateOf("") }
+    var currentPassword by rememberSaveable { mutableStateOf("") }
+    var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var verificationPendingNotice by remember { mutableStateOf<String?>(null) }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var verificationPendingNotice by rememberSaveable { mutableStateOf<String?>(null) }
 
     val isUnified = isGoogleUser && hasPasswordProvider
 
@@ -512,18 +513,11 @@ private fun submitEmailChange(
                 onDismiss()
             }
         } else {
-            val ex = result.exceptionOrNull()
-            val msg = when {
-                ex?.message?.contains("collision", ignoreCase = true) == true ||
-                ex?.message?.contains("already in use", ignoreCase = true) == true ->
-                    strings.errorEmailInUse
-                ex?.message?.contains("invalid-credential", ignoreCase = true) == true ||
-                ex?.message?.contains("wrong-password", ignoreCase = true) == true ->
-                    strings.errorWrongPassword
-                ex?.message?.contains("cancel", ignoreCase = true) == true ->
-                    strings.errorOperationCancelled
-                else -> ex?.localizedMessage ?: strings.errorGenericEmail
-            }
+            val msg = com.duyuni.app.util.AuthErrorResolver.resolve(
+                result.exceptionOrNull(),
+                strings,
+                strings.errorGenericEmail
+            )
             setError(msg)
         }
     }
@@ -565,18 +559,11 @@ private fun submitUnifiedAccountChange(
                 setVerificationPending(strings.successEmailVerifiedSent)
             }
         } else {
-            val ex = result.exceptionOrNull()
-            val msg = when {
-                ex?.message?.contains("collision", ignoreCase = true) == true ||
-                ex?.message?.contains("already in use", ignoreCase = true) == true ->
-                    strings.errorEmailInUse
-                ex?.message?.contains("invalid-credential", ignoreCase = true) == true ||
-                ex?.message?.contains("wrong-password", ignoreCase = true) == true ->
-                    strings.errorWrongPassword
-                ex?.message?.contains("cancel", ignoreCase = true) == true ->
-                    strings.errorOperationCancelled
-                else -> ex?.localizedMessage ?: strings.errorGenericAccountChange
-            }
+            val msg = com.duyuni.app.util.AuthErrorResolver.resolve(
+                result.exceptionOrNull(),
+                strings,
+                strings.errorGenericAccountChange
+            )
             setError(msg)
         }
     }

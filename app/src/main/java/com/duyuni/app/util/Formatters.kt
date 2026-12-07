@@ -185,7 +185,7 @@ object Formatters {
                 if (days == 1L) {
                     strings.overdueByOneDay
                 } else {
-                    String.format(strings.overdueByDays, days)
+                    String.format(Locale.US, strings.overdueByDays, days)
                 }
             }
             DueState.DUE_TODAY -> strings.dueToday
@@ -193,7 +193,7 @@ object Formatters {
                 val days = daysDiff ?: 0L
                 when (days) {
                     1L -> strings.dueTomorrow
-                    else -> String.format(strings.dueInDays, days)
+                    else -> String.format(Locale.US, strings.dueInDays, days)
                 }
             }
             DueState.NO_DUE_DATE -> strings.noDueDateSet

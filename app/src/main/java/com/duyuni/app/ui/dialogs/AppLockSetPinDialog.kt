@@ -28,7 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,10 +45,10 @@ fun AppLockSetPinDialog(
     onPinSet: (String) -> Unit
 ) {
     val strings = LocalStrings.current
-    var step by remember { mutableIntStateOf(1) } // 1 = Enter new PIN, 2 = Confirm PIN
-    var firstPin by remember { mutableStateOf("") }
-    var currentInput by remember { mutableStateOf("") }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var step by rememberSaveable { mutableIntStateOf(1) } // 1 = Enter new PIN, 2 = Confirm PIN
+    var firstPin by rememberSaveable { mutableStateOf("") }
+    var currentInput by rememberSaveable { mutableStateOf("") }
+    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -214,7 +214,7 @@ fun AppLockSetPinDialog(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.Backspace,
-                                    contentDescription = "Backspace",
+                                    contentDescription = strings.backspaceContentDescription,
                                     tint = if (currentInput.isNotEmpty())
                                         MaterialTheme.colorScheme.onSurface
                                     else

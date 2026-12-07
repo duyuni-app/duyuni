@@ -770,7 +770,7 @@ class AuthManager(private val context: Context) {
                 }
                 return Result.success(session)
             } else {
-                return Result.failure(res.exceptionOrNull() ?: Exception("فشل تسجيل الدخول"))
+                return Result.failure(res.exceptionOrNull() ?: AuthException(AuthError.SIGN_IN_FAILED))
             }
             }
         }
@@ -972,7 +972,7 @@ class AuthManager(private val context: Context) {
                         appendLine("APK SHA-1: $apkSha1")
                     }
                     Log.e("GoogleAuth", errorMessage, e)
-                    return Result.failure(Exception("تعذر تسجيل الدخول عبر Google", e))
+                    return Result.failure(AuthException(AuthError.GOOGLE_SIGN_IN_FAILED, cause = e))
                 }
                 val credential = response.credential
 
@@ -1034,9 +1034,15 @@ class AuthManager(private val context: Context) {
                         if (delRes.isFailure) {
                             val delEx = delRes.exceptionOrNull()
                             Log.e("AuthManager", "Failed to delete newly-created Firebase user on cancel: ${delEx?.message}")
-                            return Result.failure(Exception("تم إلغاء إنشاء الحساب ولكن تعذر حذف حساب Firebase الجديد: ${delEx?.localizedMessage ?: delEx?.message}", delEx))
+                            return Result.failure(
+                                AuthException(
+                                    AuthError.ACCOUNT_CANCELLED_DELETE_FAILED,
+                                    detail = delEx?.localizedMessage ?: delEx?.message,
+                                    cause = delEx
+                                )
+                            )
                         }
-                        return Result.failure(GetCredentialCancellationException("تم إلغاء إنشاء حساب جديد"))
+                        return Result.failure(GetCredentialCancellationException(AuthError.ACCOUNT_CREATION_CANCELLED.name))
                     }
                 }
 
@@ -1092,9 +1098,15 @@ class AuthManager(private val context: Context) {
                     if (delRes.isFailure) {
                         val delEx = delRes.exceptionOrNull()
                         Log.e("AuthManager", "Failed to delete newly-created Firebase user on cancel: ${delEx?.message}")
-                        return Result.failure(Exception("تم إلغاء إنشاء الحساب ولكن تعذر حذف حساب Firebase الجديد: ${delEx?.localizedMessage ?: delEx?.message}", delEx))
+                        return Result.failure(
+                            AuthException(
+                                AuthError.ACCOUNT_CANCELLED_DELETE_FAILED,
+                                detail = delEx?.localizedMessage ?: delEx?.message,
+                                cause = delEx
+                            )
+                        )
                     }
-                    return Result.failure(GetCredentialCancellationException("تم إلغاء إنشاء حساب جديد"))
+                    return Result.failure(GetCredentialCancellationException(AuthError.ACCOUNT_CREATION_CANCELLED.name))
                 }
             } else {
                 isPendingNewGoogleUserConfirmation = false
@@ -1288,7 +1300,7 @@ class AuthManager(private val context: Context) {
                         .addOnFailureListener { cont.resume(Result.failure(it)) }
                 }
             } else {
-                Result.failure(IllegalStateException("تعذر تأكيد الهوية عبر Google"))
+                Result.failure(AuthException(AuthError.GOOGLE_REAUTH_FAILED))
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -1389,20 +1401,20 @@ class AuthManager(private val context: Context) {
         val sanitizedNewEmail = sanitizeEmail(newEmail)
 
         if (sanitizedNewEmail.isBlank() || !Patterns.EMAIL_ADDRESS.matcher(sanitizedNewEmail).matches()) {
-            return Result.failure(IllegalArgumentException("صيغة البريد الإلكتروني غير صحيحة"))
+            return Result.failure(AuthException(AuthError.INVALID_EMAIL_FORMAT))
         }
 
         // Canonical email MUST come from Firebase Auth after reload!
         val canonicalEmail = getCanonicalFirebaseEmail(forceReload = true)
             ?: _currentSession.value?.email
-            ?: return Result.failure(IllegalStateException("لا توجد جلسة مستخدم نشطة"))
+            ?: return Result.failure(AuthException(AuthError.NO_ACTIVE_SESSION))
 
         if (sanitizedNewEmail.equals(canonicalEmail, ignoreCase = true)) {
-            return Result.failure(IllegalArgumentException("البريد الإلكتروني الجديد مطابق للبريد الحالي"))
+            return Result.failure(AuthException(AuthError.NEW_EMAIL_SAME_AS_CURRENT))
         }
 
         if (isGoogleUser() && !hasPasswordProvider()) {
-            return Result.failure(IllegalStateException("هذا الحساب مسجل بواسطة Google ولا يحتوي على كلمة مرور. يرجى استخدام حساب Google لتحديث البريد."))
+            return Result.failure(AuthException(AuthError.GOOGLE_ONLY_ACCOUNT_USE_GOOGLE))
         }
 
         if (BuildConfig.DEBUG) {
@@ -1439,7 +1451,7 @@ class AuthManager(private val context: Context) {
 
         val hasUserOrTest = (auth != null && user != null) || ops != null
         if (!hasUserOrTest) {
-            return Result.failure(IllegalStateException("جلسة مصادقة Firebase غير متوفرة. يرجى تسجيل الدخول مجدداً."))
+            return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         }
 
         val authEmail = canonicalEmail
@@ -1461,7 +1473,7 @@ class AuthManager(private val context: Context) {
         }
 
         val current = _currentSession.value
-            ?: return Result.failure(IllegalStateException("لا توجد جلسة مستخدم نشطة"))
+            ?: return Result.failure(AuthException(AuthError.NO_ACTIVE_SESSION))
 
         // 2. Perform Firebase Auth email update
         return tryUpdateFirebaseEmail(user, sanitizedNewEmail, current)
@@ -1474,15 +1486,15 @@ class AuthManager(private val context: Context) {
         val sanitizedNewEmail = sanitizeEmail(newEmail)
 
         if (sanitizedNewEmail.isBlank() || !Patterns.EMAIL_ADDRESS.matcher(sanitizedNewEmail).matches()) {
-            return Result.failure(IllegalArgumentException("صيغة البريد الإلكتروني غير صحيحة"))
+            return Result.failure(AuthException(AuthError.INVALID_EMAIL_FORMAT))
         }
 
         val canonicalEmail = getCanonicalFirebaseEmail(forceReload = true)
             ?: _currentSession.value?.email
-            ?: return Result.failure(IllegalStateException("لا توجد جلسة مستخدم نشطة"))
+            ?: return Result.failure(AuthException(AuthError.NO_ACTIVE_SESSION))
 
         if (sanitizedNewEmail.equals(canonicalEmail, ignoreCase = true)) {
-            return Result.failure(IllegalArgumentException("البريد الإلكتروني الجديد مطابق للبريد الحالي"))
+            return Result.failure(AuthException(AuthError.NEW_EMAIL_SAME_AS_CURRENT))
         }
 
         if (BuildConfig.DEBUG) {
@@ -1519,17 +1531,17 @@ class AuthManager(private val context: Context) {
 
         val hasUserOrTest = (auth != null && user != null) || ops != null
         if (!hasUserOrTest) {
-            return Result.failure(IllegalStateException("جلسة مصادقة Firebase غير متوفرة. يرجى تسجيل الدخول مجدداً."))
+            return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         }
 
         // 1. Re-authenticate with Google
         val reauthResult = reauthenticateWithGoogle(activityContext)
         if (reauthResult.isFailure) {
-            return Result.failure(reauthResult.exceptionOrNull() ?: Exception("فشل تأكيد الهوية عبر Google"))
+            return Result.failure(reauthResult.exceptionOrNull() ?: AuthException(AuthError.GOOGLE_REAUTH_FAILED))
         }
 
         val current = _currentSession.value
-            ?: return Result.failure(IllegalStateException("لا توجد جلسة مستخدم نشطة"))
+            ?: return Result.failure(AuthException(AuthError.NO_ACTIVE_SESSION))
 
         // 2. Perform Firebase Auth email update
         return tryUpdateFirebaseEmail(user, sanitizedNewEmail, current)
@@ -1561,7 +1573,7 @@ class AuthManager(private val context: Context) {
         }
 
         if (user == null) {
-            return Result.failure(IllegalStateException("جلسة مصادقة Firebase غير متوفرة"))
+            return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         }
 
         var verifySent = false
@@ -1619,56 +1631,59 @@ class AuthManager(private val context: Context) {
     }
 
     fun mapFirebaseEmailException(throwable: Throwable?): Exception {
-        if (throwable == null) return Exception("فشل إرسال طلب تحديث البريد الإلكتروني")
+        if (throwable == null) return AuthException(AuthError.EMAIL_UPDATE_REQUEST_FAILED)
         val msg = throwable.message.orEmpty()
         val errCode = if (throwable is com.google.firebase.auth.FirebaseAuthException) throwable.errorCode else ""
 
-        val arabicMessage = when {
+        return when {
             throwable is com.google.firebase.auth.FirebaseAuthUserCollisionException ||
             errCode == "ERROR_EMAIL_ALREADY_IN_USE" ||
             msg.contains("email-already-in-use", ignoreCase = true) ||
             msg.contains("already in use", ignoreCase = true) ||
             msg.contains("already exists", ignoreCase = true) -> {
-                "هذا البريد الإلكتروني مستخدم بالفعل بحساب آخر"
+                AuthException(AuthError.EMAIL_ALREADY_IN_USE, errorCode = errCode, cause = throwable)
             }
             errCode == "ERROR_INVALID_EMAIL" ||
             msg.contains("invalid-email", ignoreCase = true) ||
             msg.contains("invalid email", ignoreCase = true) -> {
-                "صيغة البريد الإلكتروني غير صحيحة"
+                AuthException(AuthError.INVALID_EMAIL_FORMAT, errorCode = errCode, cause = throwable)
             }
             throwable is com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException ||
             errCode == "ERROR_REQUIRES_RECENT_LOGIN" ||
             msg.contains("requires-recent-login", ignoreCase = true) -> {
-                "انتهت صلاحية الجلسة، يرجى إعادة تسجيل الدخول لتأكيد كلمة المرور"
+                AuthException(AuthError.REQUIRES_RECENT_LOGIN, errorCode = errCode, cause = throwable)
             }
             throwable is com.google.firebase.auth.FirebaseAuthInvalidCredentialsException ||
             errCode == "ERROR_WRONG_PASSWORD" ||
             msg.contains("wrong-password", ignoreCase = true) -> {
-                "كلمة المرور الحالية غير صحيحة"
+                AuthException(AuthError.WRONG_PASSWORD, errorCode = errCode, cause = throwable)
             }
             throwable is com.google.firebase.auth.FirebaseAuthInvalidUserException ||
             errCode == "ERROR_USER_NOT_FOUND" ||
             msg.contains("user-not-found", ignoreCase = true) -> {
-                "لم يتم العثور على حساب المستخدم"
+                AuthException(AuthError.USER_NOT_FOUND, errorCode = errCode, cause = throwable)
             }
             throwable is com.google.firebase.FirebaseTooManyRequestsException ||
             errCode == "ERROR_TOO_MANY_REQUESTS" ||
             msg.contains("too-many-requests", ignoreCase = true) -> {
-                "تم حظر الطلبات مؤقتاً بسبب كثرة المحاولات. يرجى الانتظار والمحاولة لاحقاً"
+                AuthException(AuthError.TOO_MANY_REQUESTS, errorCode = errCode, cause = throwable)
             }
             errCode == "ERROR_OPERATION_NOT_ALLOWED" ||
             msg.contains("operation-not-allowed", ignoreCase = true) -> {
-                "عملية تحديث البريد غير مفعلة في إعدادات Firebase Console"
+                AuthException(AuthError.OPERATION_NOT_ALLOWED, errorCode = errCode, cause = throwable)
             }
             msg.contains("network", ignoreCase = true) -> {
-                "تعذر الاتصال بالشبكة، يرجى التحقق من اتصالك بالإنترنت"
+                AuthException(AuthError.NETWORK_ERROR, errorCode = errCode, cause = throwable)
             }
             else -> {
-                val details = if (errCode.isNotBlank()) "[$errCode] " else ""
-                "فشل إرسال رابط تأكيد التحديث: $details${throwable.localizedMessage ?: "حدث خطأ غير متوقع"}"
+                AuthException(
+                    AuthError.EMAIL_VERIFICATION_SEND_FAILED,
+                    detail = throwable.localizedMessage,
+                    errorCode = errCode.takeIf { it.isNotBlank() },
+                    cause = throwable
+                )
             }
         }
-        return Exception(arabicMessage, throwable)
     }
 
     suspend fun checkPendingEmailVerification(): Result<Boolean> {
@@ -1683,7 +1698,7 @@ class AuthManager(private val context: Context) {
 
         val hasUserOrTest = (auth != null && user != null) || ops != null
         if (!hasUserOrTest) {
-            return Result.failure(IllegalStateException("جلسة مصادقة Firebase غير متوفرة"))
+            return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         }
 
         val reloadResult: Result<Unit> = if (ops != null) {
@@ -1703,7 +1718,7 @@ class AuthManager(private val context: Context) {
         }
 
         if (reloadResult.isFailure) {
-            return Result.failure(reloadResult.exceptionOrNull() ?: Exception("فشل تحديث بيانات المستخدم من الخادم"))
+            return Result.failure(reloadResult.exceptionOrNull() ?: AuthException(AuthError.USER_RELOAD_FAILED))
         }
 
         // CRITICAL: Always reload and obtain current user after reload
@@ -1753,10 +1768,10 @@ class AuthManager(private val context: Context) {
         newPassword: String
     ): Result<Unit> {
         if (newPassword.length < 6) {
-            return Result.failure(IllegalArgumentException("يجب أن تتكون كلمة المرور من 6 أحرف على الأقل"))
+            return Result.failure(AuthException(AuthError.PASSWORD_TOO_SHORT))
         }
         if (currentPassword.isBlank()) {
-            return Result.failure(IllegalArgumentException("يرجى إدخال كلمة المرور الحالية"))
+            return Result.failure(AuthException(AuthError.CURRENT_PASSWORD_REQUIRED))
         }
 
         if (BuildConfig.DEBUG) {
@@ -1772,7 +1787,7 @@ class AuthManager(private val context: Context) {
             ?: return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
 
         val email = user.email ?: _currentSession.value?.email
-            ?: return Result.failure(IllegalStateException("لا يوجد بريد إلكتروني مرتبط بالحساب"))
+            ?: return Result.failure(AuthException(AuthError.NO_EMAIL_ASSOCIATED))
 
         // 1. Re-authenticate
         val credential = EmailAuthProvider.getCredential(email, currentPassword)
@@ -1782,7 +1797,7 @@ class AuthManager(private val context: Context) {
                 .addOnFailureListener { cont.resume(Result.failure(it)) }
         }
         if (reauthResult.isFailure) {
-            return Result.failure(reauthResult.exceptionOrNull() ?: Exception("كلمة المرور الحالية غير صحيحة"))
+            return Result.failure(reauthResult.exceptionOrNull() ?: AuthException(AuthError.WRONG_PASSWORD))
         }
 
         // 2. Update password
@@ -1802,7 +1817,7 @@ class AuthManager(private val context: Context) {
         activityContext: Context
     ): Result<Unit> {
         if (newPassword.length < 6) {
-            return Result.failure(IllegalArgumentException("يجب أن تتكون كلمة المرور من 6 أحرف على الأقل"))
+            return Result.failure(AuthException(AuthError.PASSWORD_TOO_SHORT))
         }
 
         if (BuildConfig.DEBUG) {
@@ -1822,7 +1837,7 @@ class AuthManager(private val context: Context) {
             ?: return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
 
         val email = user.email ?: _currentSession.value?.email
-            ?: return Result.failure(IllegalStateException("لا يوجد بريد إلكتروني مرتبط بالحساب"))
+            ?: return Result.failure(AuthException(AuthError.NO_EMAIL_ASSOCIATED))
 
         val credential = EmailAuthProvider.getCredential(email, newPassword)
 
@@ -1839,7 +1854,7 @@ class AuthManager(private val context: Context) {
             if (ex is FirebaseAuthRecentLoginRequiredException) {
                 val reauth = reauthenticateWithGoogle(activityContext)
                 if (reauth.isFailure) {
-                    return Result.failure(reauth.exceptionOrNull() ?: Exception("فشل تأكيد الهوية عبر Google"))
+                    return Result.failure(reauth.exceptionOrNull() ?: AuthException(AuthError.GOOGLE_REAUTH_FAILED))
                 }
                 val retryResult = suspendCancellableCoroutine<Result<Unit>> { cont ->
                     user.linkWithCredential(credential)
@@ -1886,15 +1901,15 @@ class AuthManager(private val context: Context) {
 
         val sanitizedNewEmail = sanitizeEmail(newEmail)
         if (sanitizedNewEmail.isBlank() || !Patterns.EMAIL_ADDRESS.matcher(sanitizedNewEmail).matches()) {
-            return Result.failure(IllegalArgumentException("صيغة البريد الإلكتروني غير صحيحة"))
+            return Result.failure(AuthException(AuthError.INVALID_EMAIL_FORMAT))
         }
 
         val canonicalEmail = getCanonicalFirebaseEmail(forceReload = true)
             ?: _currentSession.value?.email
-            ?: return Result.failure(IllegalStateException("لا توجد جلسة مستخدم نشطة"))
+            ?: return Result.failure(AuthException(AuthError.NO_ACTIVE_SESSION))
 
         if (sanitizedNewEmail.equals(canonicalEmail, ignoreCase = true)) {
-            return Result.failure(IllegalArgumentException("البريد الإلكتروني الجديد مطابق للبريد الحالي"))
+            return Result.failure(AuthException(AuthError.NEW_EMAIL_SAME_AS_CURRENT))
         }
 
         val auth = firebaseAuth
@@ -1902,14 +1917,14 @@ class AuthManager(private val context: Context) {
         val ops = if (BuildConfig.DEBUG) testFirebaseOps else null
 
         if ((auth == null || user == null) && ops == null) {
-            return Result.failure(IllegalStateException("جلسة مصادقة Firebase غير متوفرة. يرجى تسجيل الدخول مجدداً."))
+            return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         }
 
         // 1. Re-authenticate current user with current password
         val hasPassword = hasPasswordProvider()
         if (hasPassword) {
             if (passwordConfirmation.isBlank()) {
-                return Result.failure(IllegalArgumentException("يرجى إدخال كلمة المرور لتأكيد الهوية"))
+                return Result.failure(AuthException(AuthError.PASSWORD_CONFIRMATION_REQUIRED))
             }
 
             val reauthResult: Result<Unit> = if (ops != null) {
@@ -1925,12 +1940,11 @@ class AuthManager(private val context: Context) {
 
             if (reauthResult.isFailure) {
                 val ex = reauthResult.exceptionOrNull()
-                val msg = if (ex is FirebaseAuthException && ex.errorCode == "ERROR_WRONG_PASSWORD") {
-                    "كلمة المرور غير صحيحة"
+                return if (ex is FirebaseAuthException && ex.errorCode == "ERROR_WRONG_PASSWORD") {
+                    Result.failure(AuthException(AuthError.WRONG_PASSWORD, errorCode = ex.errorCode, cause = ex))
                 } else {
-                    ex?.localizedMessage ?: "فشل تأكيد كلمة المرور الحالية"
+                    Result.failure(AuthException(AuthError.PASSWORD_REAUTH_FAILED, detail = ex?.localizedMessage, cause = ex))
                 }
-                return Result.failure(Exception(msg, ex))
             }
         }
 
@@ -2009,14 +2023,14 @@ class AuthManager(private val context: Context) {
         val legacyLinker = if (BuildConfig.DEBUG) testGoogleLinker else null
 
         if ((auth == null || initialUser == null) && ops == null && legacyUnlinker == null && legacyLinker == null && testDelegate == null) {
-            return Result.failure(IllegalStateException("جلسة مصادقة Firebase غير متوفرة"))
+            return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         }
 
         val pending = getPendingUnifiedEmail() ?: getPendingEmail() ?: _currentSession.value?.email ?: initialUser?.email
         if (pending.isNullOrBlank()) {
             setPendingUnifiedAccountChange(false)
             prefs.edit().remove(KEY_PENDING_UNIFIED_EMAIL).apply()
-            return Result.failure(IllegalStateException("لا توجد عملية تغيير حساب قيد الانتظار"))
+            return Result.failure(AuthException(AuthError.NO_PENDING_ACCOUNT_CHANGE))
         }
 
         // 1. Reload the current Firebase user and obtain the freshest reference available
@@ -2072,8 +2086,7 @@ class AuthManager(private val context: Context) {
                 val credential = response.credential
 
                 if (credential !is CustomCredential || credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    val errMsg = "نوع بيانات اعتماد Google غير صالح: ${credential.type}"
-                    return Result.failure(IllegalStateException(errMsg))
+                    return Result.failure(AuthException(AuthError.INVALID_GOOGLE_CREDENTIAL_TYPE, detail = credential.type))
                 }
 
                 val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
@@ -2124,24 +2137,25 @@ class AuthManager(private val context: Context) {
                 )
             }
         } catch (e: androidx.credentials.exceptions.GetCredentialCancellationException) {
-            val errMsg = "تم إلغاء اختيار حساب Google من قبل المستخدم"
-            return Result.failure(Exception(errMsg, e))
+            return Result.failure(AuthException(AuthError.GOOGLE_PICKER_CANCELLED, cause = e))
         } catch (e: Throwable) {
-            val errMsg = "تعذر الحصول على اعتماد Google: ${e.localizedMessage ?: e.message}"
-            return Result.failure(Exception(errMsg, e))
+            return Result.failure(AuthException(AuthError.GOOGLE_CREDENTIAL_FETCH_FAILED, detail = e.localizedMessage ?: e.message, cause = e))
         }
 
         // 3. Strict validation: Selected Google account email must match confirmed new Duyuni email
         if (!extractedGoogle.email.equals(pending, ignoreCase = true)) {
-            val mismatchMsg = "بريد حساب Google المختار (${maskEmail(extractedGoogle.email)}) لا يطابق البريد المؤكد للعملية (${maskEmail(pending)}). يرجى اختيار حساب Google المطابق حصراً."
-            return Result.failure(IllegalArgumentException(mismatchMsg))
+            return Result.failure(
+                AuthException(
+                    AuthError.UNIFIED_GOOGLE_EMAIL_MISMATCH,
+                    args = listOf(maskEmail(extractedGoogle.email), maskEmail(pending))
+                )
+            )
         }
 
         val newGoogleCredential = try {
             GoogleAuthProvider.getCredential(extractedGoogle.idToken, null)
         } catch (t: Throwable) {
-            val errMsg = "فشل إنشاء بيانات اعتماد Google: ${t.localizedMessage ?: t.message}"
-            return Result.failure(Exception(errMsg, t))
+            return Result.failure(AuthException(AuthError.GOOGLE_CREDENTIAL_BUILD_FAILED, detail = t.localizedMessage ?: t.message, cause = t))
         }
 
         var userForLinking: FirebaseUser? = refreshedUser
@@ -2153,16 +2167,14 @@ class AuthManager(private val context: Context) {
                 val unlinkRes = testDelegate.unlinkGoogle()
                 if (unlinkRes.isFailure) {
                     val ex = unlinkRes.exceptionOrNull()
-                    val unlinkErrMsg = "فشل فك ارتباط حساب Google القديم: ${ex?.localizedMessage ?: ex?.message}"
-                    return Result.failure(Exception(unlinkErrMsg, ex))
+                    return Result.failure(AuthException(AuthError.UNIFIED_UNLINK_OLD_GOOGLE_FAILED, detail = ex?.localizedMessage ?: ex?.message, cause = ex))
                 }
                 userInstanceIdForLinking = unlinkRes.getOrNull()
             } else if (legacyUnlinker != null) {
                 val unlinkRes = legacyUnlinker.invoke()
                 if (unlinkRes.isFailure) {
                     val ex = unlinkRes.exceptionOrNull()
-                    val unlinkErrMsg = "فشل فك ارتباط حساب Google القديم: ${ex?.localizedMessage ?: ex?.message}"
-                    return Result.failure(Exception(unlinkErrMsg, ex))
+                    return Result.failure(AuthException(AuthError.UNIFIED_UNLINK_OLD_GOOGLE_FAILED, detail = ex?.localizedMessage ?: ex?.message, cause = ex))
                 }
             } else if (refreshedUser != null) {
                 val unlinkResult = suspendCancellableCoroutine<Result<com.google.firebase.auth.AuthResult>> { cont ->
@@ -2172,14 +2184,12 @@ class AuthManager(private val context: Context) {
                 }
                 if (unlinkResult.isFailure) {
                     val ex = unlinkResult.exceptionOrNull()
-                    val unlinkErrMsg = "فشل فك ارتباط حساب Google القديم: ${ex?.localizedMessage ?: ex?.message}"
-                    return Result.failure(Exception(unlinkErrMsg, ex))
+                    return Result.failure(AuthException(AuthError.UNIFIED_UNLINK_OLD_GOOGLE_FAILED, detail = ex?.localizedMessage ?: ex?.message, cause = ex))
                 }
                 val authResult = unlinkResult.getOrNull()
                 userForLinking = authResult?.user ?: auth?.currentUser ?: refreshedUser
             } else {
-                val unlinkErrMsg = "جلسة المستخدم غير صالحة لفك ارتباط Google"
-                return Result.failure(IllegalStateException(unlinkErrMsg))
+                return Result.failure(AuthException(AuthError.INVALID_USER_SESSION_FOR_UNLINK))
             }
         }
 
@@ -2205,20 +2215,20 @@ class AuthManager(private val context: Context) {
                 Result.failure(rawLink.exceptionOrNull()!!)
             }
         } else {
-            Result.failure(IllegalStateException("لا يتوفر كائن مستخدم لتنفيذ عملية الربط"))
+            Result.failure(AuthException(AuthError.NO_USER_FOR_LINKING))
         }
 
         if (linkResult.isFailure) {
             val ex = linkResult.exceptionOrNull()
-            val friendlyMsg = when {
+            val mappedError = when {
                 ex is FirebaseAuthException && (ex.errorCode == "ERROR_CREDENTIAL_ALREADY_IN_USE" || ex.errorCode == "CREDENTIAL_ALREADY_IN_USE") ->
-                    "حساب Google المختار مرتبط بالفعل بحساب Duyuni آخر ولا يمكن دمجه. تم الإبقاء على حسابك بكلمة المرور بالبريد الجديد ($pending)."
+                    AuthException(AuthError.UNIFIED_GOOGLE_ALREADY_LINKED_TO_OTHER, args = listOf(pending), errorCode = ex.errorCode, cause = ex)
                 ex is FirebaseAuthException && ex.errorCode == "ERROR_NETWORK_REQUEST_FAILED" ->
-                    "تعذر الاتصال بالشبكة لإتمام ربط حساب Google الجديد. حسابك متاح بكلمة المرور، ويمكنك إعادة المحاولة لاحقاً."
+                    AuthException(AuthError.UNIFIED_NETWORK_LINK_FAILED, errorCode = ex.errorCode, cause = ex)
                 else ->
-                    "تعذر إتمام ربط حساب Google: ${ex?.localizedMessage ?: ex?.message}"
+                    AuthException(AuthError.UNIFIED_LINK_FAILED, detail = ex?.localizedMessage ?: ex?.message, cause = ex)
             }
-            return Result.failure(Exception(friendlyMsg, ex))
+            return Result.failure(mappedError)
         }
 
         // 6. Post-link verification: Reload and verify UID is unchanged
@@ -2243,29 +2253,41 @@ class AuthManager(private val context: Context) {
         }
 
         if (finalUid != originalUid) {
-            val uidMismatchMsg = "خطأ حرج: تغير معرّف الحساب بعد الربط (UID mismatch: original=$originalUid, new=$finalUid)"
-            return Result.failure(IllegalStateException(uidMismatchMsg))
+            return Result.failure(
+                AuthException(
+                    AuthError.UNIFIED_UID_MISMATCH,
+                    args = listOf(originalUid, finalUid),
+                    detail = "UID mismatch: original=$originalUid, new=$finalUid"
+                )
+            )
         }
 
         val googleProviderEntry = finalProviders.firstOrNull { it.first == "google.com" }
         if (googleProviderEntry == null && legacyLinker == null && testDelegate == null) {
-            val noGoogleMsg = "فشل التحقق: مزود Google غير موجود بعد عملية الربط"
-            return Result.failure(IllegalStateException(noGoogleMsg))
+            return Result.failure(AuthException(AuthError.UNIFIED_GOOGLE_PROVIDER_MISSING_AFTER_LINK))
         }
 
         if (googleProviderEntry?.second != null) {
             val linkedGoogleEmail = googleProviderEntry.second
             if (!linkedGoogleEmail.equals(extractedGoogle.email, ignoreCase = true)) {
-                val googleEmailMismatchMsg = "بريد مزود Google المرتبط ($linkedGoogleEmail) لا يطابق بريد حساب Google الجديد (${extractedGoogle.email})"
-                return Result.failure(IllegalStateException(googleEmailMismatchMsg))
+                return Result.failure(
+                    AuthException(
+                        AuthError.UNIFIED_LINKED_GOOGLE_EMAIL_MISMATCH,
+                        args = listOf(linkedGoogleEmail.orEmpty(), extractedGoogle.email)
+                    )
+                )
             }
         }
 
         if (oldGoogleEmail != null && !oldGoogleEmail.equals(extractedGoogle.email, ignoreCase = true)) {
             val hasOldGoogleLinked = finalProviders.any { it.first == "google.com" && it.second.equals(oldGoogleEmail, ignoreCase = true) }
             if (hasOldGoogleLinked) {
-                val oldStillLinkedMsg = "خطأ: مزود Google القديم ($oldGoogleEmail) ما زال مرتبطاً بالحساب!"
-                return Result.failure(IllegalStateException(oldStillLinkedMsg))
+                return Result.failure(
+                    AuthException(
+                        AuthError.UNIFIED_OLD_GOOGLE_STILL_LINKED,
+                        args = listOf(oldGoogleEmail)
+                    )
+                )
             }
         }
 
@@ -2321,11 +2343,11 @@ class AuthManager(private val context: Context) {
         activityContext: Context
     ): Result<Unit> {
         if (passwordConfirmation.isBlank()) {
-            return Result.failure(IllegalArgumentException("يرجى إدخال كلمة المرور لتأكيد الهوية"))
+            return Result.failure(AuthException(AuthError.PASSWORD_CONFIRMATION_REQUIRED))
         }
 
         if (isReplacingGoogleProvider) {
-            return Result.failure(IllegalStateException("عملية ربط حساب Google جارية بالفعل، يرجى الانتظار"))
+            return Result.failure(AuthException(AuthError.GOOGLE_REPLACE_IN_PROGRESS))
         }
 
         if (BuildConfig.DEBUG) {
@@ -2343,12 +2365,12 @@ class AuthManager(private val context: Context) {
         val auth = firebaseAuth
         val user = auth?.currentUser
         if (auth == null || user == null) {
-            return Result.failure(IllegalStateException("لا توجد جلسة مستخدم نشطة حالياً"))
+            return Result.failure(AuthException(AuthError.NO_ACTIVE_SESSION))
         }
 
         val userEmail = user.email?.trim()
         if (userEmail.isNullOrBlank()) {
-            return Result.failure(IllegalStateException("لا يوجد بريد إلكتروني مرتبط بالحساب الحالي"))
+            return Result.failure(AuthException(AuthError.NO_EMAIL_ASSOCIATED))
         }
 
         // 1. Prevent duplicate concurrent execution
@@ -2361,10 +2383,10 @@ class AuthManager(private val context: Context) {
             val hasPassword = user.providerData.any { it.providerId == EmailAuthProvider.PROVIDER_ID }
             val hasGoogle = user.providerData.any { it.providerId == "google.com" }
             if (!hasPassword) {
-                return Result.failure(IllegalStateException("يجب تعيين كلمة مرور للحساب أولاً قبل استبدال حساب Google"))
+                return Result.failure(AuthException(AuthError.PASSWORD_REQUIRED_BEFORE_GOOGLE_REPLACE))
             }
             if (!hasGoogle) {
-                return Result.failure(IllegalStateException("الحساب الحالي غير مرتبط بحساب Google لاستبداله"))
+                return Result.failure(AuthException(AuthError.GOOGLE_PROVIDER_NOT_LINKED))
             }
 
             // 4. Reauthenticate with CURRENT email + password confirmation
@@ -2376,12 +2398,11 @@ class AuthManager(private val context: Context) {
             }
             if (reauthResult.isFailure) {
                 val ex = reauthResult.exceptionOrNull()
-                val msg = if (ex is FirebaseAuthException && ex.errorCode == "ERROR_WRONG_PASSWORD") {
-                    "كلمة المرور غير صحيحة، يرجى التأكد من كلمة مرور البريد الجديد"
+                return if (ex is FirebaseAuthException && ex.errorCode == "ERROR_WRONG_PASSWORD") {
+                    Result.failure(AuthException(AuthError.WRONG_PASSWORD_CHECK_NEW_EMAIL, errorCode = ex.errorCode, cause = ex))
                 } else {
-                    ex?.localizedMessage ?: "فشل تأكيد كلمة المرور الحالية"
+                    Result.failure(AuthException(AuthError.PASSWORD_REAUTH_FAILED, detail = ex?.localizedMessage, cause = ex))
                 }
-                return Result.failure(Exception(msg, ex))
             }
 
             // 5. Launch Google Credential Manager to obtain the NEW Google account credential
@@ -2400,17 +2421,14 @@ class AuthManager(private val context: Context) {
             val getCredResponse = try {
                 credentialManager.getCredential(activityContext, request)
             } catch (e: androidx.credentials.exceptions.GetCredentialCancellationException) {
-                val cancelMsg = "تم إلغاء اختيار حساب Google من قبل المستخدم"
-                return Result.failure(Exception(cancelMsg, e))
+                return Result.failure(AuthException(AuthError.GOOGLE_PICKER_CANCELLED, cause = e))
             } catch (e: Throwable) {
-                val credMsg = "فشل الحصول على اعتماد Google: ${e.localizedMessage ?: e.message}"
-                return Result.failure(Exception(credMsg, e))
+                return Result.failure(AuthException(AuthError.GOOGLE_CREDENTIAL_FETCH_FAILED, detail = e.localizedMessage ?: e.message, cause = e))
             }
 
             val cred = getCredResponse.credential
             if (cred !is CustomCredential || cred.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val invalidMsg = "نوع بيانات اعتماد Google غير صالح"
-                return Result.failure(IllegalStateException(invalidMsg))
+                return Result.failure(AuthException(AuthError.INVALID_GOOGLE_CREDENTIAL_TYPE, detail = cred.type))
             }
 
             val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(cred.data)
@@ -2451,8 +2469,12 @@ class AuthManager(private val context: Context) {
 
             // 6. Strict validation: Google email must match the account's NEW email case-insensitively
             if (!newGoogleEmail.equals(userEmail, ignoreCase = true)) {
-                val mismatchMsg = "الحساب المختار (${maskEmail(newGoogleEmail)}) لا يطابق بريد الحساب الحالي (${maskEmail(userEmail)}). يجب اختيار حساب Google المطابق للبريد الجديد حصراً."
-                return Result.failure(IllegalArgumentException(mismatchMsg))
+                return Result.failure(
+                    AuthException(
+                        AuthError.REPLACE_GOOGLE_EMAIL_MISMATCH,
+                        args = listOf(maskEmail(newGoogleEmail), maskEmail(userEmail))
+                    )
+                )
             }
 
             val newGoogleCredential = GoogleAuthProvider.getCredential(newGoogleIdToken, null)
@@ -2466,14 +2488,15 @@ class AuthManager(private val context: Context) {
 
             if (unlinkResult.isFailure) {
                 val ex = unlinkResult.exceptionOrNull()
-                val friendlyMsg = when {
+                val mappedError = when {
                     ex is FirebaseAuthException && ex.errorCode == "ERROR_REQUIRES_RECENT_LOGIN" ->
-                        "تتطلب هذه العملية إعادة تسجيل الدخول الحديث، يرجى المحاولة مرة أخرى"
+                        AuthException(AuthError.REQUIRES_RECENT_LOGIN, errorCode = ex.errorCode, cause = ex)
                     ex is FirebaseAuthException && ex.errorCode == "ERROR_NO_SUCH_PROVIDER" ->
-                        "مزود Google غير مرتبط بهذا الحساب"
-                    else -> ex?.localizedMessage ?: "فشل فك ارتباط حساب Google القديم"
+                        AuthException(AuthError.GOOGLE_PROVIDER_NOT_LINKED, errorCode = ex.errorCode, cause = ex)
+                    else ->
+                        AuthException(AuthError.UNIFIED_UNLINK_OLD_GOOGLE_FAILED, detail = ex?.localizedMessage ?: ex?.message, cause = ex)
                 }
-                return Result.failure(Exception(friendlyMsg, ex))
+                return Result.failure(mappedError)
             }
 
             // 8. Immediately link NEW Google credential
@@ -2485,19 +2508,19 @@ class AuthManager(private val context: Context) {
 
             if (linkResult.isFailure) {
                 val ex = linkResult.exceptionOrNull()
-                val friendlyMsg = when {
+                val mappedError = when {
                     ex is FirebaseAuthException && ex.errorCode == "ERROR_CREDENTIAL_ALREADY_IN_USE" ->
-                        "حساب Google الجديد (${maskEmail(newGoogleEmail)}) مرتبط بالفعل بحساب Firebase آخر في هذا المشروع ولا يمكن ربطه تلقائياً. تم الإبقاء على تسجيل الدخول عبر البريد وكلمة المرور."
+                        AuthException(AuthError.REPLACE_GOOGLE_ALREADY_IN_USE, args = listOf(maskEmail(newGoogleEmail)), errorCode = ex.errorCode, cause = ex)
                     ex is FirebaseAuthException && ex.errorCode == "ERROR_PROVIDER_ALREADY_LINKED" ->
-                        "مزود Google مرتبط بالفعل بهذا الحساب."
+                        AuthException(AuthError.GOOGLE_PROVIDER_ALREADY_LINKED, errorCode = ex.errorCode, cause = ex)
                     ex is FirebaseAuthException && ex.errorCode == "ERROR_NETWORK_REQUEST_FAILED" ->
-                        "تعذر الاتصال بالشبكة لإتمام ربط حساب Google الجديد. حسابك آمن ومتاح بكلمة المرور، يمكنك إعادة المحاولة عند توفر الإنترنت."
+                        AuthException(AuthError.UNIFIED_NETWORK_LINK_FAILED, errorCode = ex.errorCode, cause = ex)
                     ex is FirebaseAuthException && ex.errorCode == "ERROR_INVALID_CREDENTIAL" ->
-                        "بيانات اعتماد Google غير صالحة أو منتهية الصلاحية، يرجى المحاولة مرة أخرى."
+                        AuthException(AuthError.GOOGLE_CREDENTIAL_INVALID_OR_EXPIRED, errorCode = ex.errorCode, cause = ex)
                     else ->
-                        "تعذر إتمام ربط حساب Google الجديد: ${ex?.localizedMessage ?: ex?.message}. يمكنك الاستمرار في استخدام البريد وكلمة المرور بأمان."
+                        AuthException(AuthError.REPLACE_GOOGLE_LINK_FAILED_SAFE, detail = ex?.localizedMessage ?: ex?.message, cause = ex)
                 }
-                return Result.failure(Exception(friendlyMsg, ex))
+                return Result.failure(mappedError)
             }
 
             // 9. Reload Firebase user and verify refreshed state
