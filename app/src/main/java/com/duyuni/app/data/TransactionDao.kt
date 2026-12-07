@@ -58,6 +58,9 @@ interface TransactionDao {
     @Query("UPDATE debt_transactions SET isDirty = 0 WHERE id IN (:ids)")
     suspend fun markTransactionsClean(ids: List<String>)
 
+    @Query("UPDATE debt_transactions SET isDirty = 0 WHERE id = :id AND updatedAt = :updatedAt")
+    suspend fun markTransactionCleanIfUnchanged(id: String, updatedAt: Long): Int
+
     @Query("UPDATE debt_transactions SET isDirty = 1 WHERE id IN (:ids)")
     suspend fun markTransactionsDirty(ids: List<String>)
 

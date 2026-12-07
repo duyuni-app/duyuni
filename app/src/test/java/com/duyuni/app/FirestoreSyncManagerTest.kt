@@ -61,6 +61,10 @@ class FirestoreSyncManagerTest {
         val sinceRepaymentsHistory = mutableListOf<Long>()
         var failPushForId: String? = null
         var timeoutPushForId: String? = null
+        var failFetchException: Exception? = null
+        var onBeforePushPeopleBatch: (suspend (List<Person>) -> Unit)? = null
+        var onBeforePushTransactionsBatch: (suspend (List<DebtTransaction>) -> Unit)? = null
+        var onBeforePushRepaymentsBatch: (suspend (List<Repayment>) -> Unit)? = null
         var fetchDelayMs: Long = 0L
         val concurrentSyncCount = AtomicInteger(0)
         var maxObservedConcurrentSync = 0
@@ -78,6 +82,7 @@ class FirestoreSyncManagerTest {
             if (active > maxObservedConcurrentSync) maxObservedConcurrentSync = active
             try {
                 if (fetchDelayMs > 0L) delay(fetchDelayMs)
+                failFetchException?.let { throw it }
                 fetchCalled = true
                 sincePeopleHistory.add(sinceServerTimeMs)
                 val filtered = filterIncremental(remotePeople, { it.id }, sinceServerTimeMs)
@@ -92,6 +97,7 @@ class FirestoreSyncManagerTest {
             userId: String,
             sinceServerTimeMs: Long
         ): RemoteFetchResult<DebtTransaction> {
+            failFetchException?.let { throw it }
             fetchCalled = true
             sinceTransactionsHistory.add(sinceServerTimeMs)
             val filtered = filterIncremental(remoteTransactions, { it.id }, sinceServerTimeMs)
@@ -103,6 +109,7 @@ class FirestoreSyncManagerTest {
             userId: String,
             sinceServerTimeMs: Long
         ): RemoteFetchResult<Repayment> {
+            failFetchException?.let { throw it }
             fetchCalled = true
             sinceRepaymentsHistory.add(sinceServerTimeMs)
             val filtered = filterIncremental(remoteRepayments, { it.id }, sinceServerTimeMs)
@@ -123,29 +130,53 @@ class FirestoreSyncManagerTest {
         }
 
         override suspend fun pushPeopleBatch(userId: String, people: List<Person>): Boolean {
+            onBeforePushPeopleBatch?.invoke(people)
             if (people.any { it.id == timeoutPushForId }) return false
             val failing = people.firstOrNull { it.id == failPushForId }
             if (failing != null) throw IOException("Simulated batch push failure for ${failing.id}")
             pushedPeopleBatchSizes.add(people.size)
             pushedPeople.addAll(people)
+            val updatedRemote = remotePeople.toMutableList()
+            for (person in people) {
+                val clean = person.copy(isDirty = false)
+                val existingIdx = updatedRemote.indexOfFirst { it.id == person.id }
+                if (existingIdx >= 0) updatedRemote[existingIdx] = clean else updatedRemote.add(clean)
+            }
+            remotePeople = updatedRemote
             return true
         }
 
         override suspend fun pushTransactionsBatch(userId: String, transactions: List<DebtTransaction>): Boolean {
+            onBeforePushTransactionsBatch?.invoke(transactions)
             if (transactions.any { it.id == timeoutPushForId }) return false
             val failing = transactions.firstOrNull { it.id == failPushForId }
             if (failing != null) throw IOException("Simulated batch push failure for ${failing.id}")
             pushedTransactionsBatchSizes.add(transactions.size)
             pushedTransactions.addAll(transactions)
+            val updatedRemote = remoteTransactions.toMutableList()
+            for (tx in transactions) {
+                val clean = tx.copy(isDirty = false)
+                val existingIdx = updatedRemote.indexOfFirst { it.id == tx.id }
+                if (existingIdx >= 0) updatedRemote[existingIdx] = clean else updatedRemote.add(clean)
+            }
+            remoteTransactions = updatedRemote
             return true
         }
 
         override suspend fun pushRepaymentsBatch(userId: String, repayments: List<Repayment>): Boolean {
+            onBeforePushRepaymentsBatch?.invoke(repayments)
             if (repayments.any { it.id == timeoutPushForId }) return false
             val failing = repayments.firstOrNull { it.id == failPushForId }
             if (failing != null) throw IOException("Simulated batch push failure for ${failing.id}")
             pushedRepaymentsBatchSizes.add(repayments.size)
             pushedRepayments.addAll(repayments)
+            val updatedRemote = remoteRepayments.toMutableList()
+            for (repayment in repayments) {
+                val clean = repayment.copy(isDirty = false)
+                val existingIdx = updatedRemote.indexOfFirst { it.id == repayment.id }
+                if (existingIdx >= 0) updatedRemote[existingIdx] = clean else updatedRemote.add(clean)
+            }
+            remoteRepayments = updatedRemote
             return true
         }
     }
@@ -804,5 +835,170 @@ class FirestoreSyncManagerTest {
         assertEquals(AppStringsProvider.Arabic.syncStatusDeferredTimeout, deferred.resolveMessage(AppStringsProvider.Arabic))
         assertEquals(AppStringsProvider.English.syncStatusSyncing, syncing.resolveMessage(AppStringsProvider.English))
         assertEquals("(UNAVAILABLE): ${AppStringsProvider.Arabic.syncStatusOffline}", errorNoDetail.resolveMessage(AppStringsProvider.Arabic))
+    }
+
+    @Test
+    fun dao_markCleanIfUnchanged_onlyClearsDirtyWhenUpdatedAtMatches() = runBlocking {
+        val userId = "user_h1_dao"
+        val person = Person(id = "p_h1", userId = userId, firstName = "A", updatedAt = 1000L)
+        val tx = DebtTransaction(id = "tx_h1", userId = userId, personId = "p_h1", type = TransactionType.LENT, amount = 100.0, updatedAt = 1000L)
+        val rep = Repayment(id = "r_h1", userId = userId, transactionId = "tx_h1", personId = "p_h1", amount = 50.0, updatedAt = 1000L)
+
+        db.personDao().insertPerson(person)
+        db.transactionDao().insertTransaction(tx)
+        db.repaymentDao().insertRepayment(rep)
+
+        assertEquals(0, db.personDao().markPersonCleanIfUnchanged("p_h1", 999L))
+        assertEquals(0, db.transactionDao().markTransactionCleanIfUnchanged("tx_h1", 999L))
+        assertEquals(0, db.repaymentDao().markRepaymentCleanIfUnchanged("r_h1", 999L))
+        assertEquals(1, db.personDao().getDirtyPeople(userId).size)
+        assertEquals(1, db.transactionDao().getDirtyTransactions(userId).size)
+        assertEquals(1, db.repaymentDao().getDirtyRepayments(userId).size)
+
+        assertEquals(1, db.personDao().markPersonCleanIfUnchanged("p_h1", 1000L))
+        assertEquals(1, db.transactionDao().markTransactionCleanIfUnchanged("tx_h1", 1000L))
+        assertEquals(1, db.repaymentDao().markRepaymentCleanIfUnchanged("r_h1", 1000L))
+        assertTrue(db.personDao().getDirtyPeople(userId).isEmpty())
+        assertTrue(db.transactionDao().getDirtyTransactions(userId).isEmpty())
+        assertTrue(db.repaymentDao().getDirtyRepayments(userId).isEmpty())
+    }
+
+    @Test
+    fun syncUserData_concurrentLocalEditDuringBatchPush_preservesDirtyFlagAndPreventsLostUpdate() = runBlocking {
+        val userId = "user_h1_concurrent"
+        val initialPerson = Person(id = "p_conc", userId = userId, firstName = "Initial", updatedAt = 1000L)
+        val initialTx = DebtTransaction(
+            id = "tx_conc",
+            userId = userId,
+            personId = "p_conc",
+            type = TransactionType.LENT,
+            amount = 100.0,
+            updatedAt = 1000L
+        )
+        val initialRep = Repayment(
+            id = "r_conc",
+            userId = userId,
+            transactionId = "tx_conc",
+            personId = "p_conc",
+            amount = 20.0,
+            updatedAt = 1000L
+        )
+
+        db.personDao().insertPerson(initialPerson)
+        db.transactionDao().insertTransaction(initialTx)
+        db.repaymentDao().insertRepayment(initialRep)
+
+        // Simulate concurrent user edits in Room right while each batch push is committing to Firestore
+        var editedOnce = false
+        fakeTransport.onBeforePushPeopleBatch = {
+            if (!editedOnce) {
+                db.personDao().updatePerson(initialPerson.copy(firstName = "Edited During Push", updatedAt = 2000L))
+            }
+        }
+        fakeTransport.onBeforePushTransactionsBatch = {
+            if (!editedOnce) {
+                db.transactionDao().updateTransaction(initialTx.copy(amount = 500.0, updatedAt = 2000L))
+            }
+        }
+        fakeTransport.onBeforePushRepaymentsBatch = {
+            if (!editedOnce) {
+                db.repaymentDao().insertRepayment(initialRep.copy(amount = 99.0, updatedAt = 2000L))
+                editedOnce = true
+            }
+        }
+
+        // First sync pushes the 1000L snapshots; conditional clean MUST NOT wipe dirty for the 2000L edits
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertEquals(1, db.personDao().getDirtyPeople(userId).size)
+        assertEquals(2000L, db.personDao().getDirtyPeople(userId).single().updatedAt)
+        assertEquals(1, db.transactionDao().getDirtyTransactions(userId).size)
+        assertEquals(2000L, db.transactionDao().getDirtyTransactions(userId).single().updatedAt)
+        assertEquals(1, db.repaymentDao().getDirtyRepayments(userId).size)
+        assertEquals(2000L, db.repaymentDao().getDirtyRepayments(userId).single().updatedAt)
+
+        // Second sync pushes the newer 2000L edits and marks them clean
+        fakeTransport.pushedPeople.clear()
+        fakeTransport.pushedTransactions.clear()
+        fakeTransport.pushedRepayments.clear()
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertEquals("Edited During Push", fakeTransport.pushedPeople.single().firstName)
+        assertEquals(500.0, fakeTransport.pushedTransactions.single().amount, 0.001)
+        assertEquals(99.0, fakeTransport.pushedRepayments.single().amount, 0.001)
+        assertTrue(db.personDao().getDirtyPeople(userId).isEmpty())
+        assertTrue(db.transactionDao().getDirtyTransactions(userId).isEmpty())
+        assertTrue(db.repaymentDao().getDirtyRepayments(userId).isEmpty())
+    }
+
+    @Test
+    fun syncUserData_initialPullServerFailureAbortsAndDefersBackfillUntilRetrySucceeds() = runBlocking {
+        val userId = "user_h2_pull_fail"
+        val preV5Person = Person(
+            id = "p_h2_prev5",
+            userId = userId,
+            firstName = "Offline Pre-v5",
+            updatedAt = 3000L,
+            isDirty = false
+        )
+        db.personDao().insertSyncedPeople(listOf(preV5Person))
+
+        // Simulate Source.SERVER failure on initial sync (lastSyncServerTime == 0L)
+        fakeTransport.failFetchException = IOException("Server unreachable during Source.SERVER pull")
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.ERROR, syncManager.syncState.value.status)
+        assertFalse(
+            "Backfill flag must stay false when Source.SERVER pull fails",
+            syncManager.isInitialDirtyBackfillDoneForTesting(userId)
+        )
+        assertTrue(fakeTransport.pushedPeople.isEmpty())
+
+        // Retry after connectivity returns: pull succeeds, backfill runs & pushes, and flag becomes true
+        fakeTransport.failFetchException = null
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertTrue(syncManager.isInitialDirtyBackfillDoneForTesting(userId))
+        assertEquals(listOf("p_h2_prev5"), fakeTransport.pushedPeople.map { it.id })
+        assertTrue(db.personDao().getDirtyPeople(userId).isEmpty())
+    }
+
+    @Test
+    fun syncUserData_pushTimeoutDuringInitialBackfill_doesNotMarkBackfillDoneUntilRetrySucceeds() = runBlocking {
+        val userId = "user_h2_push_timeout"
+        val people = (0 until 160).map { idx ->
+            Person(
+                id = "ph2_%03d".format(idx),
+                userId = userId,
+                firstName = "PreV5 $idx",
+                updatedAt = 1000L + idx,
+                isDirty = false
+            )
+        }
+        db.personDao().insertSyncedPeople(people)
+
+        // Timeout on second chunk (index >= 150)
+        fakeTransport.timeoutPushForId = "ph2_155"
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.LOCAL_ONLY, syncManager.syncState.value.status)
+        assertFalse(
+            "Backfill flag must stay false if push phase times out",
+            syncManager.isInitialDirtyBackfillDoneForTesting(userId)
+        )
+        assertEquals(listOf(150), fakeTransport.pushedPeopleBatchSizes)
+        assertEquals(10, db.personDao().getDirtyPeople(userId).size)
+
+        // Retry with timeout cleared -> finishes remaining 10 items and marks backfill done
+        fakeTransport.timeoutPushForId = null
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertTrue(syncManager.isInitialDirtyBackfillDoneForTesting(userId))
+        assertEquals(listOf(150, 10), fakeTransport.pushedPeopleBatchSizes)
+        assertTrue(db.personDao().getDirtyPeople(userId).isEmpty())
     }
 }

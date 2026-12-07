@@ -48,6 +48,9 @@ interface PersonDao {
     @Query("UPDATE people SET isDirty = 0 WHERE id IN (:ids)")
     suspend fun markPeopleClean(ids: List<String>)
 
+    @Query("UPDATE people SET isDirty = 0 WHERE id = :id AND updatedAt = :updatedAt")
+    suspend fun markPersonCleanIfUnchanged(id: String, updatedAt: Long): Int
+
     @Query("UPDATE people SET isDirty = 1 WHERE id IN (:ids)")
     suspend fun markPeopleDirty(ids: List<String>)
 

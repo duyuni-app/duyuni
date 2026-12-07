@@ -48,6 +48,9 @@ interface RepaymentDao {
     @Query("UPDATE repayments SET isDirty = 0 WHERE id IN (:ids)")
     suspend fun markRepaymentsClean(ids: List<String>)
 
+    @Query("UPDATE repayments SET isDirty = 0 WHERE id = :id AND updatedAt = :updatedAt")
+    suspend fun markRepaymentCleanIfUnchanged(id: String, updatedAt: Long): Int
+
     @Query("UPDATE repayments SET isDirty = 1 WHERE id IN (:ids)")
     suspend fun markRepaymentsDirty(ids: List<String>)
 

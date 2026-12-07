@@ -19,6 +19,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -130,6 +131,9 @@ class FirestoreSyncManager(
     private fun isInitialDirtyBackfillDone(userId: String): Boolean =
         syncPrefs.getBoolean(initialDirtyBackfillKey(userId), false)
 
+    internal fun isInitialDirtyBackfillDoneForTesting(userId: String): Boolean =
+        isInitialDirtyBackfillDone(userId)
+
     private fun setInitialDirtyBackfillDone(userId: String) {
         syncPrefs.edit().putBoolean(initialDirtyBackfillKey(userId), true).apply()
     }
@@ -180,7 +184,11 @@ class FirestoreSyncManager(
             } else {
                 collectionRef
             }
-            val querySnapshot = awaitTask(query.get())
+            val querySnapshot = if (sinceServerTimeMs == 0L) {
+                awaitTask(query.get(Source.SERVER))
+            } else {
+                awaitTask(query.get())
+            }
             val currentServerTime = TrustedClock.now(context)
             var maxServerUpdatedAt = 0L
             val items = querySnapshot.documents.mapNotNull { doc ->
@@ -229,7 +237,11 @@ class FirestoreSyncManager(
             } else {
                 collectionRef
             }
-            val querySnapshot = awaitTask(query.get())
+            val querySnapshot = if (sinceServerTimeMs == 0L) {
+                awaitTask(query.get(Source.SERVER))
+            } else {
+                awaitTask(query.get())
+            }
             val currentServerTime = TrustedClock.now(context)
             var maxServerUpdatedAt = 0L
             val items = querySnapshot.documents.mapNotNull { doc ->
@@ -282,7 +294,11 @@ class FirestoreSyncManager(
             } else {
                 collectionRef
             }
-            val querySnapshot = awaitTask(query.get())
+            val querySnapshot = if (sinceServerTimeMs == 0L) {
+                awaitTask(query.get(Source.SERVER))
+            } else {
+                awaitTask(query.get())
+            }
             val currentServerTime = TrustedClock.now(context)
             var maxServerUpdatedAt = 0L
             val items = querySnapshot.documents.mapNotNull { doc ->
@@ -552,10 +568,6 @@ class FirestoreSyncManager(
                         }
                     }
                 }
-                if (shouldBackfillPreMigration) {
-                    setInitialDirtyBackfillDone(userId)
-                }
-
                 // 6. RESILIENT BATCH PUSH (CHUNKS OF <= 150); ABORT PUSH PHASE IMMEDIATELY ON TIMEOUT
                 val dirtyPeople = personDao.getDirtyPeople(userId)
                 val dirtyTxs = txDao.getDirtyTransactions(userId)
@@ -564,36 +576,45 @@ class FirestoreSyncManager(
                 var pushTimedOut = false
                 try {
                     for (chunk in dirtyPeople.chunked(PUSH_BATCH_SIZE)) {
+                        val pushedTimestamps = chunk.map { it.id to it.updatedAt }
                         val committed = transport.pushPeopleBatch(userId, chunk)
                         if (!committed) {
                             pushTimedOut = true
                             break
                         }
                         appDb.withTransaction {
-                            personDao.markPeopleClean(chunk.map { it.id })
+                            for ((id, updatedAt) in pushedTimestamps) {
+                                personDao.markPersonCleanIfUnchanged(id, updatedAt)
+                            }
                         }
                     }
                     if (!pushTimedOut) {
                         for (chunk in dirtyTxs.chunked(PUSH_BATCH_SIZE)) {
+                            val pushedTimestamps = chunk.map { it.id to it.updatedAt }
                             val committed = transport.pushTransactionsBatch(userId, chunk)
                             if (!committed) {
                                 pushTimedOut = true
                                 break
                             }
                             appDb.withTransaction {
-                                txDao.markTransactionsClean(chunk.map { it.id })
+                                for ((id, updatedAt) in pushedTimestamps) {
+                                    txDao.markTransactionCleanIfUnchanged(id, updatedAt)
+                                }
                             }
                         }
                     }
                     if (!pushTimedOut) {
                         for (chunk in dirtyRepayments.chunked(PUSH_BATCH_SIZE)) {
+                            val pushedTimestamps = chunk.map { it.id to it.updatedAt }
                             val committed = transport.pushRepaymentsBatch(userId, chunk)
                             if (!committed) {
                                 pushTimedOut = true
                                 break
                             }
                             appDb.withTransaction {
-                                repaymentDao.markRepaymentsClean(chunk.map { it.id })
+                                for ((id, updatedAt) in pushedTimestamps) {
+                                    repaymentDao.markRepaymentCleanIfUnchanged(id, updatedAt)
+                                }
                             }
                         }
                     }
@@ -615,7 +636,10 @@ class FirestoreSyncManager(
                     return@withLock
                 }
 
-                // 7. ADVANCE SYNC CURSOR ONLY AFTER PULL & BATCH PUSHES BOTH SUCCEED
+                // 7. ADVANCE SYNC CURSOR & BACKFILL FLAG ONLY AFTER PULL & BATCH PUSHES BOTH SUCCEED
+                if (shouldBackfillPreMigration) {
+                    setInitialDirtyBackfillDone(userId)
+                }
                 val nextSyncCursor = when {
                     maxReturnedServerTime > 0L -> maxReturnedServerTime
                     remotePeople.isEmpty() && remoteTxs.isEmpty() && remoteRepayments.isEmpty() &&
