@@ -1,13 +1,14 @@
 package com.duyuni.app.notifications
 
 import android.app.AlarmManager
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.duyuni.app.model.DebtTransaction
+import com.duyuni.app.util.AppLanguageManager
 import com.duyuni.app.util.Formatters
-import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 object ReminderScheduler {
@@ -15,7 +16,8 @@ object ReminderScheduler {
     fun scheduleReminder(
         context: Context,
         transaction: DebtTransaction,
-        personName: String
+        personName: String,
+        skipIfPast: Boolean = false
     ) {
         val dueDate = transaction.dueDate ?: return
         val daysBefore = transaction.reminderDaysBefore ?: return
@@ -23,16 +25,21 @@ object ReminderScheduler {
 
         val now = System.currentTimeMillis()
         val computedReminderTime = dueDate - TimeUnit.DAYS.toMillis(daysBefore.toLong())
+        if (skipIfPast && computedReminderTime <= now) {
+            cancelReminder(context, transaction.id)
+            return
+        }
         val reminderTimeMillis = if (computedReminderTime <= now) now + 5000L else computedReminderTime
 
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+        val activeLang = AppLanguageManager.getLanguage(context)
 
         val intent = Intent(context, DebtReminderReceiver::class.java).apply {
             putExtra(DebtReminderReceiver.EXTRA_TX_ID, transaction.id)
             putExtra(DebtReminderReceiver.EXTRA_PERSON_NAME, personName)
-            putExtra(DebtReminderReceiver.EXTRA_AMOUNT, Formatters.formatCurrency(transaction.amount, transaction.currencyCode))
+            putExtra(DebtReminderReceiver.EXTRA_AMOUNT, Formatters.formatCurrency(transaction.amount, transaction.currencyCode, activeLang))
             putExtra(DebtReminderReceiver.EXTRA_TYPE, transaction.type.name)
-            putExtra(DebtReminderReceiver.EXTRA_DUE_DATE, Formatters.formatDate(dueDate))
+            putExtra(DebtReminderReceiver.EXTRA_DUE_DATE, Formatters.formatDate(dueDate, activeLang))
         }
 
         val pendingIntent = PendingIntent.getBroadcast(
@@ -65,17 +72,24 @@ object ReminderScheduler {
     }
 
     fun cancelReminder(context: Context, transactionId: String) {
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-        val intent = Intent(context, DebtReminderReceiver::class.java)
-        val pendingIntent = PendingIntent.getBroadcast(
-            context,
-            transactionId.hashCode(),
-            intent,
-            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
-        )
-        if (pendingIntent != null) {
-            alarmManager.cancel(pendingIntent)
-            pendingIntent.cancel()
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+        if (alarmManager != null) {
+            val intent = Intent(context, DebtReminderReceiver::class.java)
+            val pendingIntent = PendingIntent.getBroadcast(
+                context,
+                transactionId.hashCode(),
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (pendingIntent != null) {
+                alarmManager.cancel(pendingIntent)
+                pendingIntent.cancel()
+            }
         }
+        try {
+            val notificationManager =
+                context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            notificationManager?.cancel(transactionId.hashCode())
+        } catch (_: Exception) {}
     }
 }

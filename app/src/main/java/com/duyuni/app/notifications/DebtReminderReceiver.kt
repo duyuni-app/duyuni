@@ -8,21 +8,75 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import com.duyuni.app.DainApplication
 import com.duyuni.app.MainActivity
+import com.duyuni.app.data.AppDatabase
+import com.duyuni.app.model.DebtStatus
+import com.duyuni.app.model.TransactionType
+import com.duyuni.app.util.AppLanguageManager
+import com.duyuni.app.util.AppStrings
+import com.duyuni.app.util.AppStringsProvider
+import com.duyuni.app.util.Formatters
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class DebtReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val transactionId = intent.getStringExtra(EXTRA_TX_ID) ?: return
-        val personName = intent.getStringExtra(EXTRA_PERSON_NAME) ?: "Contact"
-        val amountStr = intent.getStringExtra(EXTRA_AMOUNT) ?: ""
-        val typeStr = intent.getStringExtra(EXTRA_TYPE) ?: "LENT"
-        val dueDateStr = intent.getStringExtra(EXTRA_DUE_DATE) ?: ""
+        val pendingResult = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                handleReminderIntent(context = context, intent = intent)
+            } catch (_: Exception) {
+                // Fail closed: do not show unverified notifications
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
 
-        createNotificationChannel(context)
+    internal suspend fun handleReminderIntent(
+        context: Context,
+        intent: Intent,
+        db: AppDatabase = AppDatabase.getInstance(context),
+        activeUserId: String? = resolveActiveUserId(context)
+    ): Boolean {
+        val transactionId = intent.getStringExtra(EXTRA_TX_ID)?.takeIf { it.isNotBlank() } ?: return false
+        val notificationManager =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val tx = db.transactionDao().getTransactionByIdDirect(transactionId)
+        val person = tx?.let { db.personDao().getPersonByIdDirect(it.personId) }
+        val isValid = tx != null &&
+            !tx.isDeleted &&
+            tx.status != DebtStatus.PAID &&
+            (person == null || !person.isDeleted) &&
+            !activeUserId.isNullOrBlank() &&
+            tx.userId == activeUserId
+
+        if (tx == null || !isValid) {
+            notificationManager.cancel(transactionId.hashCode())
+            ReminderScheduler.cancelReminder(context, transactionId)
+            return false
+        }
+
+        val lang = AppLanguageManager.getLanguage(context)
+        val strings = AppStringsProvider.get(lang)
+        createNotificationChannel(context, strings)
+
+        val personName = person?.fullName?.takeIf { it.isNotBlank() }
+            ?: intent.getStringExtra(EXTRA_PERSON_NAME)?.takeIf { it.isNotBlank() }
+            ?: strings.notificationDefaultContact
+        val amountStr = Formatters.formatCurrency(tx.amount, tx.currencyCode, lang)
+        val dueDateStr = tx.dueDate?.let { Formatters.formatDate(it, lang) }
+            ?: (intent.getStringExtra(EXTRA_DUE_DATE) ?: "")
 
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_TX_ID, transactionId)
         }
 
@@ -33,16 +87,16 @@ class DebtReminderReceiver : BroadcastReceiver() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = if (typeStr == "BORROWED") {
-            "Payment Due: $personName"
+        val title = if (tx.type == TransactionType.BORROWED) {
+            String.format(strings.notificationTitleBorrowed, personName)
         } else {
-            "Repayment Expected: $personName"
+            String.format(strings.notificationTitleLent, personName)
         }
 
-        val body = if (typeStr == "BORROWED") {
-            "You owe $amountStr to $personName, due on $dueDateStr."
+        val body = if (tx.type == TransactionType.BORROWED) {
+            String.format(strings.notificationBodyBorrowed, amountStr, personName, dueDateStr)
         } else {
-            "$personName owes you $amountStr, expected on $dueDateStr."
+            String.format(strings.notificationBodyLent, personName, amountStr, dueDateStr)
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -56,28 +110,49 @@ class DebtReminderReceiver : BroadcastReceiver() {
             .setContentIntent(pendingIntent)
             .build()
 
-        val notificationManager =
-            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.notify(transactionId.hashCode(), notification)
+        return true
+    }
+
+    internal fun resolveActiveUserId(context: Context): String? {
+        val appSessionUserId = try {
+            (context.applicationContext as? DainApplication)
+                ?.authManager
+                ?.currentSession
+                ?.value
+                ?.userId
+        } catch (_: Exception) {
+            null
+        }
+        if (!appSessionUserId.isNullOrBlank()) {
+            return appSessionUserId
+        }
+
+        val prefsUserId = context
+            .getSharedPreferences("dain_auth_prefs", Context.MODE_PRIVATE)
+            .getString("user_id", null)
+        return prefsUserId?.takeIf { it.isNotBlank() }
     }
 
     companion object {
         const val CHANNEL_ID = "dain_debt_reminders"
-        const val CHANNEL_NAME = "Debt Repayment Reminders"
         const val EXTRA_TX_ID = "extra_tx_id"
         const val EXTRA_PERSON_NAME = "extra_person_name"
         const val EXTRA_AMOUNT = "extra_amount"
         const val EXTRA_TYPE = "extra_type"
         const val EXTRA_DUE_DATE = "extra_due_date"
 
-        fun createNotificationChannel(context: Context) {
+        fun createNotificationChannel(
+            context: Context,
+            strings: AppStrings = AppStringsProvider.get(AppLanguageManager.getLanguage(context))
+        ) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    CHANNEL_NAME,
+                    strings.notificationChannelName,
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Local notifications for upcoming personal debt repayments"
+                    description = strings.notificationChannelDescription
                     enableVibration(true)
                 }
                 val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

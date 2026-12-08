@@ -200,10 +200,13 @@ interface AppStrings {
     val snackbarAccountCreated: String
 
     // Notifications
+    val notificationChannelName: String
+    val notificationChannelDescription: String
+    val notificationDefaultContact: String
     val notificationTitleBorrowed: String // e.g. "موعد سداد دين: %s"
     val notificationTitleLent: String     // e.g. "موعد استحقاق دين: %s"
-    val notificationBodyBorrowed: String  // e.g. "أنت مدين بمبلغ %s لصالح %s، مستحق بتاريخ %s."
-    val notificationBodyLent: String       // e.g. "مستحق لك مبلغ %s من %s، موعد السداد %s."
+    val notificationBodyBorrowed: String  // e.g. "أنت مدين بمبلغ %1$s لصالح %2$s، مستحق بتاريخ %3$s."
+    val notificationBodyLent: String       // e.g. "مستحق لك مبلغ %2$s من %1$s، موعد السداد %3$s."
 
     // Group A — Font size section
     val fontSizeSectionTitle: String
@@ -324,6 +327,7 @@ interface AppStrings {
 
     // Group L — Error snackbars
     val errorSyncFailed: String // format: %s
+    val snackbarSyncDeferredRetry: String
     val errorSignInFailed: String
     val errorSignUpFailed: String
     val errorUnifiedLinkFailed: String
@@ -479,6 +483,14 @@ interface AppStrings {
     val authErrorReplaceGoogleLinkFailedSafe: String // format: %s
     val authErrorDisplayNameEmpty: String
     val authErrorUnexpected: String
+    val authErrorCloudWipedAuthDeleteFailed: String // format: %s
+    val authErrorAccountCreationFailed: String
+    val authErrorUnsupportedCredentialType: String // format: %s
+    val authErrorGoogleSignInNullUser: String
+    val authErrorGoogleSessionUnavailable: String
+    val authErrorPasswordCannotBeEmpty: String
+    val authErrorUserIdBlank: String
+    val authErrorDeleteCloudDataTimeout: String
     val verifyEmailSendFailed: String
 }
 
@@ -667,10 +679,13 @@ object AppStringsProvider {
         override val snackbarSignedIn = "تم تسجيل الدخول بنجاح"
         override val snackbarAccountCreated = "تم إنشاء الحساب بنجاح!"
 
+        override val notificationChannelName = "تذكيرات سداد الديون"
+        override val notificationChannelDescription = "إشعارات محلية لمواعيد سداد الديون الشخصية القادمة"
+        override val notificationDefaultContact = "جهة اتصال"
         override val notificationTitleBorrowed = "موعد سداد دين: %s"
         override val notificationTitleLent = "موعد استحقاق دين: %s"
-        override val notificationBodyBorrowed = "أنت مدين بمبلغ %s لصالح %s، موعد السداد %s."
-        override val notificationBodyLent = "مستحق لك مبلغ %s من %s، موعد السداد %s."
+        override val notificationBodyBorrowed = "أنت مدين بمبلغ %1\$s لصالح %2\$s، موعد السداد %3\$s."
+        override val notificationBodyLent = "مستحق لك مبلغ %2\$s من %1\$s، موعد السداد %3\$s."
 
         // Group A — Font size section
         override val fontSizeSectionTitle = "حجم الخط"
@@ -791,6 +806,7 @@ object AppStringsProvider {
 
         // Group L — Error snackbars
         override val errorSyncFailed = "تعذر إتمام المزامنة: %s"
+        override val snackbarSyncDeferredRetry = "تأجلت المزامنة بسبب ضعف الشبكة. ستُعاد المحاولة تلقائياً."
         override val errorSignInFailed = "فشل تسجيل الدخول. يرجى التحقق من البيانات."
         override val errorSignUpFailed = "فشل إنشاء الحساب"
         override val errorUnifiedLinkFailed = "فشل استكمال ربط حساب Google الجديد"
@@ -946,6 +962,14 @@ object AppStringsProvider {
         override val authErrorReplaceGoogleLinkFailedSafe = "تعذر إتمام ربط حساب Google الجديد: %s. يمكنك الاستمرار في استخدام البريد وكلمة المرور بأمان."
         override val authErrorDisplayNameEmpty = "لا يمكن أن يكون الاسم فارغاً"
         override val authErrorUnexpected = "حدث خطأ غير متوقع"
+        override val authErrorCloudWipedAuthDeleteFailed = "تم حذف بياناتك السحابية، لكن تعذر حذف حساب المصادقة: %s. تمت إعادة تفعيل مزامنة بياناتك المحلية لرفعها في المزامنة القادمة. يرجى المحاولة مرة أخرى."
+        override val authErrorAccountCreationFailed = "فشل إنشاء الحساب"
+        override val authErrorUnsupportedCredentialType = "نوع بيانات الاعتماد غير مدعوم: %s"
+        override val authErrorGoogleSignInNullUser = "فشل تسجيل الدخول عبر Google: لم يتم استرجاع بيانات المستخدم"
+        override val authErrorGoogleSessionUnavailable = "جلسة Google غير متوفرة. يرجى تسجيل الدخول مجدداً."
+        override val authErrorPasswordCannotBeEmpty = "لا يمكن أن تكون كلمة المرور فارغة"
+        override val authErrorUserIdBlank = "معرّف المستخدم غير صالح"
+        override val authErrorDeleteCloudDataTimeout = "انتهت مهلة حذف البيانات السحابية. يرجى المحاولة مرة أخرى."
         override val verifyEmailSendFailed = "فشل إرسال رسالة التحقق"
     }
 
@@ -1132,10 +1156,13 @@ object AppStringsProvider {
         override val snackbarSignedIn = "Signed in successfully"
         override val snackbarAccountCreated = "Account created successfully!"
 
+        override val notificationChannelName = "Debt Repayment Reminders"
+        override val notificationChannelDescription = "Local notifications for upcoming personal debt repayments"
+        override val notificationDefaultContact = "Contact"
         override val notificationTitleBorrowed = "Payment Due: %s"
         override val notificationTitleLent = "Repayment Expected: %s"
-        override val notificationBodyBorrowed = "You owe %s to %s, due on %s."
-        override val notificationBodyLent = "%s owes you %s, expected on %s."
+        override val notificationBodyBorrowed = "You owe %1\$s to %2\$s, due on %3\$s."
+        override val notificationBodyLent = "%1\$s owes you %2\$s, expected on %3\$s."
 
         // Group A — Font size section
         override val fontSizeSectionTitle = "Font size"
@@ -1256,6 +1283,7 @@ object AppStringsProvider {
 
         // Group L — Error snackbars
         override val errorSyncFailed = "Sync failed: %s"
+        override val snackbarSyncDeferredRetry = "Sync deferred due to network. Will retry."
         override val errorSignInFailed = "Sign-in failed. Please check your credentials."
         override val errorSignUpFailed = "Sign-up failed"
         override val errorUnifiedLinkFailed = "Failed to complete linking the new Google account"
@@ -1411,6 +1439,14 @@ object AppStringsProvider {
         override val authErrorReplaceGoogleLinkFailedSafe = "Could not complete linking the new Google account: %s. You can safely continue using email and password."
         override val authErrorDisplayNameEmpty = "Display name cannot be empty"
         override val authErrorUnexpected = "An unexpected error occurred"
+        override val authErrorCloudWipedAuthDeleteFailed = "Your cloud data was removed, but deleting your authentication account failed: %s. Your local data has been marked to re-upload on the next sync. Please try again."
+        override val authErrorAccountCreationFailed = "Account creation failed"
+        override val authErrorUnsupportedCredentialType = "Unsupported credential type: %s"
+        override val authErrorGoogleSignInNullUser = "Google Sign-In did not return a user account"
+        override val authErrorGoogleSessionUnavailable = "Google session is unavailable. Please sign in again."
+        override val authErrorPasswordCannotBeEmpty = "Password cannot be empty"
+        override val authErrorUserIdBlank = "User ID cannot be blank"
+        override val authErrorDeleteCloudDataTimeout = "Timed out while deleting cloud data. Please try again."
         override val verifyEmailSendFailed = "Failed to send verification email"
     }
 
@@ -1597,10 +1633,13 @@ object AppStringsProvider {
         override val snackbarSignedIn = "Connexion réussie"
         override val snackbarAccountCreated = "Compte créé avec succès !"
 
+        override val notificationChannelName = "Rappels de remboursement"
+        override val notificationChannelDescription = "Notifications locales pour les prochains remboursements de dettes personnelles"
+        override val notificationDefaultContact = "Contact"
         override val notificationTitleBorrowed = "Échéance de paiement : %s"
         override val notificationTitleLent = "Remboursement attendu : %s"
-        override val notificationBodyBorrowed = "Vous devez %s à %s, payable le %s."
-        override val notificationBodyLent = "%s vous doit %s, attendu le %s."
+        override val notificationBodyBorrowed = "Vous devez %1\$s à %2\$s, payable le %3\$s."
+        override val notificationBodyLent = "%1\$s vous doit %2\$s, attendu le %3\$s."
 
         // Group A — Font size section
         override val fontSizeSectionTitle = "Taille du texte"
@@ -1721,6 +1760,7 @@ object AppStringsProvider {
 
         // Group L — Error snackbars
         override val errorSyncFailed = "Échec de la synchronisation : %s"
+        override val snackbarSyncDeferredRetry = "Synchronisation différée en raison du réseau. Nouvelle tentative automatique."
         override val errorSignInFailed = "Échec de la connexion. Veuillez vérifier vos informations."
         override val errorSignUpFailed = "Échec de l'inscription"
         override val errorUnifiedLinkFailed = "Échec de la liaison du nouveau compte Google"
@@ -1876,6 +1916,14 @@ object AppStringsProvider {
         override val authErrorReplaceGoogleLinkFailedSafe = "Impossible de finaliser la liaison du nouveau compte Google : %s. Vous pouvez continuer à utiliser votre e-mail et mot de passe en toute sécurité."
         override val authErrorDisplayNameEmpty = "Le nom d'affichage ne peut pas être vide"
         override val authErrorUnexpected = "Une erreur inattendue s'est produite"
+        override val authErrorCloudWipedAuthDeleteFailed = "Vos données cloud ont été supprimées, mais la suppression du compte d'authentification a échoué : %s. Vos données locales ont été marquées pour être renvoyées lors de la prochaine synchronisation. Veuillez réessayer."
+        override val authErrorAccountCreationFailed = "Échec de la création du compte"
+        override val authErrorUnsupportedCredentialType = "Type d'identifiant non pris en charge : %s"
+        override val authErrorGoogleSignInNullUser = "La connexion Google n'a renvoyé aucun utilisateur"
+        override val authErrorGoogleSessionUnavailable = "La session Google est indisponible. Veuillez vous reconnecter."
+        override val authErrorPasswordCannotBeEmpty = "Le mot de passe ne peut pas être vide"
+        override val authErrorUserIdBlank = "L'identifiant utilisateur ne peut pas être vide"
+        override val authErrorDeleteCloudDataTimeout = "Délai dépassé lors de la suppression des données cloud. Veuillez réessayer."
         override val verifyEmailSendFailed = "Échec de l'envoi de l'e-mail de vérification"
     }
 

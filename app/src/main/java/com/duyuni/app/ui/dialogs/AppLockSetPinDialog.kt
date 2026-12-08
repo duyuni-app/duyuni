@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,8 +47,8 @@ fun AppLockSetPinDialog(
 ) {
     val strings = LocalStrings.current
     var step by rememberSaveable { mutableIntStateOf(1) } // 1 = Enter new PIN, 2 = Confirm PIN
-    var firstPin by rememberSaveable { mutableStateOf("") }
-    var currentInput by rememberSaveable { mutableStateOf("") }
+    var firstPin by remember { mutableStateOf("") }
+    var currentInput by remember { mutableStateOf("") }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     AlertDialog(

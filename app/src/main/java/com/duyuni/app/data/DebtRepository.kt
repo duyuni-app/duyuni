@@ -565,7 +565,23 @@ class DebtRepository(
         Result.success(repayment)
     }
 
-    suspend fun deleteAllUserData(userId: String) {
+    suspend fun cancelAllRemindersForUser(userId: String) = withContext(Dispatchers.IO) {
+        val txs = txDao.getAllTransactionsListDirect(userId)
+        for (tx in txs) {
+            ReminderScheduler.cancelReminder(context, tx.id)
+        }
+    }
+
+    suspend fun getPersonIdForTransaction(transactionId: String, userId: String): String? = withContext(Dispatchers.IO) {
+        val tx = txDao.getTransactionByIdDirect(transactionId) ?: return@withContext null
+        if (tx.isDeleted || tx.userId != userId) return@withContext null
+        val person = personDao.getPersonByIdDirect(tx.personId)
+        if (person != null && person.isDeleted) return@withContext null
+        tx.personId
+    }
+
+    suspend fun deleteAllUserData(userId: String) = withContext(Dispatchers.IO) {
+        cancelAllRemindersForUser(userId)
         repaymentDao.deleteAllRepaymentsForUser(userId)
         txDao.deleteAllTransactionsForUser(userId)
         personDao.deleteAllPeopleForUser(userId)

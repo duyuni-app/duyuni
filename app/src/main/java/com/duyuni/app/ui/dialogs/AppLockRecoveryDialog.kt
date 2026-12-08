@@ -62,7 +62,7 @@ fun AppLockRecoveryDialog(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var password by rememberSaveable { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }

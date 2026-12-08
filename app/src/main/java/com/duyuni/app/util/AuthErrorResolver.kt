@@ -158,6 +158,21 @@ object AuthErrorResolver {
                 val detail = ex.detail?.takeIf { it.isNotBlank() } ?: strings.authErrorUnexpected
                 safeFormat(strings.authErrorReplaceGoogleLinkFailedSafe, detail)
             }
+            AuthError.CLOUD_WIPED_AUTH_DELETE_FAILED -> {
+                val detail = ex.detail?.takeIf { it.isNotBlank() } ?: strings.authErrorUnexpected
+                safeFormat(strings.authErrorCloudWipedAuthDeleteFailed, detail)
+            }
+            AuthError.ACCOUNT_CREATION_FAILED -> strings.authErrorAccountCreationFailed
+            AuthError.UNSUPPORTED_CREDENTIAL_TYPE -> {
+                val detail = ex.detail?.takeIf { it.isNotBlank() } ?: strings.authErrorInvalidGoogleCredentialType
+                safeFormat(strings.authErrorUnsupportedCredentialType, detail)
+            }
+            AuthError.GOOGLE_SIGN_IN_NULL_USER -> strings.authErrorGoogleSignInNullUser
+            AuthError.DISPLAY_NAME_EMPTY -> strings.authErrorDisplayNameEmpty
+            AuthError.GOOGLE_SESSION_UNAVAILABLE -> strings.authErrorGoogleSessionUnavailable
+            AuthError.PASSWORD_CANNOT_BE_EMPTY -> strings.authErrorPasswordCannotBeEmpty
+            AuthError.USER_ID_BLANK -> strings.authErrorUserIdBlank
+            AuthError.DELETE_CLOUD_DATA_TIMEOUT -> strings.authErrorDeleteCloudDataTimeout
         }
     }
 
@@ -194,16 +209,18 @@ object AuthErrorResolver {
             msg.contains("Firebase Auth is not initialized", ignoreCase = true) ->
                 strings.authErrorFirebaseNotInitialized
             msg.contains("Google session is unavailable", ignoreCase = true) ->
-                strings.authErrorFirebaseNotInitialized
+                strings.authErrorGoogleSessionUnavailable
             msg.contains("No active user session", ignoreCase = true) ||
                 msg.contains("No active session", ignoreCase = true) ->
                 strings.authErrorNoActiveSession
             msg.contains("Password cannot be empty", ignoreCase = true) ->
-                strings.errorPasswordRequired
+                strings.authErrorPasswordCannotBeEmpty
             msg.contains("No email associated with account", ignoreCase = true) ->
                 strings.authErrorNoEmailAssociated
             msg.contains("Display name cannot be empty", ignoreCase = true) ->
                 strings.authErrorDisplayNameEmpty
+            msg.contains("User ID cannot be blank", ignoreCase = true) ->
+                strings.authErrorUserIdBlank
             msg.contains("email-already-in-use", ignoreCase = true) ||
                 msg.contains("already in use", ignoreCase = true) ||
                 msg.contains("already exists", ignoreCase = true) ||

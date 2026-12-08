@@ -17,7 +17,7 @@ import com.duyuni.app.model.Repayment
         Repayment::class
     ],
     version = 5,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun personDao(): PersonDao
@@ -64,7 +64,6 @@ abstract class AppDatabase : RoomDatabase() {
                     "dain_debts.db"
                 )
                     .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
-                    .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance
                 instance

@@ -1,7 +1,10 @@
-# Strip debug/verbose logs in release builds
+# Strip debug/verbose/info/warn/error logs in release builds
 -assumenosideeffects class android.util.Log {
     public static *** d(...);
     public static *** v(...);
+    public static *** i(...);
+    public static *** w(...);
+    public static *** e(...);
 }
 
 # Preserve line numbers for crash debugging while hiding original file names

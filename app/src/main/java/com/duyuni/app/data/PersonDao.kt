@@ -19,6 +19,9 @@ interface PersonDao {
     @Query("SELECT * FROM people WHERE userId = :userId AND isDeleted = 0")
     suspend fun getPeopleListDirect(userId: String): List<Person>
 
+    @Query("SELECT * FROM people WHERE id = :id LIMIT 1")
+    suspend fun getPersonByIdDirect(id: String): Person?
+
     @Query("SELECT * FROM people WHERE userId = :userId")
     suspend fun getAllPeopleListDirect(userId: String): List<Person>
 
@@ -53,6 +56,9 @@ interface PersonDao {
 
     @Query("UPDATE people SET isDirty = 1 WHERE id IN (:ids)")
     suspend fun markPeopleDirty(ids: List<String>)
+
+    @Query("UPDATE people SET isDirty = 1 WHERE userId = :userId")
+    suspend fun markAllPeopleDirtyForUser(userId: String)
 
     @Query("UPDATE people SET isDeleted = 1, updatedAt = :timestamp, isDirty = 1 WHERE id = :id")
     suspend fun markPersonDeleted(id: String, timestamp: Long = System.currentTimeMillis())

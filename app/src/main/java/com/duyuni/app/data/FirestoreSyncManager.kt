@@ -10,6 +10,7 @@ import com.duyuni.app.model.DebtTransaction
 import com.duyuni.app.model.Person
 import com.duyuni.app.model.Repayment
 import com.duyuni.app.model.TransactionType
+import com.duyuni.app.notifications.ReminderScheduler
 import com.duyuni.app.util.AppStrings
 import com.duyuni.app.util.TrustedClock
 import com.google.android.gms.tasks.Task
@@ -30,6 +31,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Date
+import java.util.concurrent.TimeoutException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -103,6 +105,7 @@ class FirestoreSyncManager(
     private var firestore: FirebaseFirestore? = null
 
     internal var testTransport: SyncTransport? = null
+    internal var fetchTimeoutMs: Long = FETCH_TIMEOUT_MS
 
     init {
         try {
@@ -122,10 +125,7 @@ class FirestoreSyncManager(
     }
 
     internal fun clearSyncCursorForTesting(userId: String) {
-        syncPrefs.edit()
-            .remove(lastSyncKey(userId))
-            .remove(initialDirtyBackfillKey(userId))
-            .apply()
+        resetSyncCursor(context, userId)
     }
 
     private fun isInitialDirtyBackfillDone(userId: String): Boolean =
@@ -146,6 +146,16 @@ class FirestoreSyncManager(
         private const val PREFS_NAME = "sync_cursor_prefs"
         private const val PUSH_BATCH_SIZE = 150
         private const val BATCH_PUSH_TIMEOUT_MS = 60_000L
+        private const val FETCH_TIMEOUT_MS = 30_000L
+
+        fun resetSyncCursor(context: Context, userId: String) {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove("lastSyncServerTime_$userId")
+                .remove("initialDirtyBackfillDone_$userId")
+                .commit()
+        }
     }
 
     private suspend fun <T> awaitTask(task: Task<T>): T = suspendCancellableCoroutine { cont ->
@@ -154,6 +164,15 @@ class FirestoreSyncManager(
         }.addOnFailureListener { e ->
             if (cont.isActive) cont.resumeWithException(e)
         }
+    }
+
+    private suspend fun <T> awaitQueryWithTimeout(
+        task: Task<T>,
+        collectionName: String
+    ): T {
+        return withTimeoutOrNull(fetchTimeoutMs) {
+            awaitTask(task)
+        } ?: throw TimeoutException("Timed out fetching $collectionName from Firestore after ${fetchTimeoutMs}ms")
     }
 
     private fun isNetworkConnected(): Boolean {
@@ -185,9 +204,9 @@ class FirestoreSyncManager(
                 collectionRef
             }
             val querySnapshot = if (sinceServerTimeMs == 0L) {
-                awaitTask(query.get(Source.SERVER))
+                awaitQueryWithTimeout(query.get(Source.SERVER), "people")
             } else {
-                awaitTask(query.get())
+                awaitQueryWithTimeout(query.get(), "people")
             }
             val currentServerTime = TrustedClock.now(context)
             var maxServerUpdatedAt = 0L
@@ -238,9 +257,9 @@ class FirestoreSyncManager(
                 collectionRef
             }
             val querySnapshot = if (sinceServerTimeMs == 0L) {
-                awaitTask(query.get(Source.SERVER))
+                awaitQueryWithTimeout(query.get(Source.SERVER), "transactions")
             } else {
-                awaitTask(query.get())
+                awaitQueryWithTimeout(query.get(), "transactions")
             }
             val currentServerTime = TrustedClock.now(context)
             var maxServerUpdatedAt = 0L
@@ -295,9 +314,9 @@ class FirestoreSyncManager(
                 collectionRef
             }
             val querySnapshot = if (sinceServerTimeMs == 0L) {
-                awaitTask(query.get(Source.SERVER))
+                awaitQueryWithTimeout(query.get(Source.SERVER), "repayments")
             } else {
-                awaitTask(query.get())
+                awaitQueryWithTimeout(query.get(), "repayments")
             }
             val currentServerTime = TrustedClock.now(context)
             var maxServerUpdatedAt = 0L
@@ -452,11 +471,17 @@ class FirestoreSyncManager(
                 val txDao = appDb.transactionDao()
                 val repaymentDao = appDb.repaymentDao()
 
-                // 1. INCREMENTAL PULL USING LAST SYNC SERVER CURSOR
+                // 1. INCREMENTAL PULL USING LAST SYNC SERVER CURSOR (30s FETCH TIMEOUT)
                 val lastSyncServerTime = getLastSyncServerTime(userId)
-                val remotePeopleRes = transport.fetchRemotePeople(userId, lastSyncServerTime)
-                val remoteTxsRes = transport.fetchRemoteTransactions(userId, lastSyncServerTime)
-                val remoteRepaymentsRes = transport.fetchRemoteRepayments(userId, lastSyncServerTime)
+                val remotePeopleRes = withTimeoutOrNull(fetchTimeoutMs) {
+                    transport.fetchRemotePeople(userId, lastSyncServerTime)
+                } ?: throw TimeoutException("Timed out fetching people after ${fetchTimeoutMs}ms")
+                val remoteTxsRes = withTimeoutOrNull(fetchTimeoutMs) {
+                    transport.fetchRemoteTransactions(userId, lastSyncServerTime)
+                } ?: throw TimeoutException("Timed out fetching transactions after ${fetchTimeoutMs}ms")
+                val remoteRepaymentsRes = withTimeoutOrNull(fetchTimeoutMs) {
+                    transport.fetchRemoteRepayments(userId, lastSyncServerTime)
+                } ?: throw TimeoutException("Timed out fetching repayments after ${fetchTimeoutMs}ms")
 
                 // 2. NON-BLOCKING CLOCK CALIBRATION FROM PULLED serverUpdatedAt TIMESTAMPS
                 val maxReturnedServerTime = maxOf(
@@ -568,6 +593,9 @@ class FirestoreSyncManager(
                         }
                     }
                 }
+                // Reconcile local reminder alarms with merged database state (cancel deleted/paid, reschedule active future)
+                reconcileRemindersAfterSync(userId)
+
                 // 6. RESILIENT BATCH PUSH (CHUNKS OF <= 150); ABORT PUSH PHASE IMMEDIATELY ON TIMEOUT
                 val dirtyPeople = personDao.getDirtyPeople(userId)
                 val dirtyTxs = txDao.getDirtyTransactions(userId)
@@ -675,6 +703,38 @@ class FirestoreSyncManager(
                     )
                 )
             }
+        }
+    }
+
+    private suspend fun reconcileRemindersAfterSync(userId: String) {
+        try {
+            val personDao = appDb.personDao()
+            val txDao = appDb.transactionDao()
+            val allTxs = txDao.getAllTransactionsListDirect(userId)
+            if (allTxs.isEmpty()) return
+            val allPeopleById = personDao.getAllPeopleListDirect(userId).associateBy { it.id }
+
+            for (tx in allTxs) {
+                val person = allPeopleById[tx.personId]
+                val shouldCancel = tx.isDeleted ||
+                    tx.status == DebtStatus.PAID ||
+                    tx.dueDate == null ||
+                    tx.reminderDaysBefore == null ||
+                    person == null ||
+                    person.isDeleted
+                if (shouldCancel) {
+                    ReminderScheduler.cancelReminder(context, tx.id)
+                } else {
+                    ReminderScheduler.scheduleReminder(
+                        context = context,
+                        transaction = tx,
+                        personName = person!!.fullName,
+                        skipIfPast = true
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("FirestoreSyncManager", "Error reconciling reminders after sync: ${e.message}")
         }
     }
 }

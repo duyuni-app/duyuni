@@ -134,8 +134,8 @@ fun AuthScreen(
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Sign In, 1 = Sign Up
     var email by rememberSaveable(initialEmail) { mutableStateOf(initialEmail) }
-    var password by rememberSaveable { mutableStateOf("") }
-    var confirmPassword by rememberSaveable { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 

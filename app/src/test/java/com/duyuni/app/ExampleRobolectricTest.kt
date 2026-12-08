@@ -130,41 +130,34 @@ class ExampleRobolectricTest {
     context.getSharedPreferences("dain_auth_prefs", Context.MODE_PRIVATE).edit().clear().commit()
     val authManager = com.duyuni.app.data.AuthManager(context)
 
-    val signInRes = authManager.signInWithEmail("user@example.com", "password123")
-    org.junit.Assert.assertTrue(signInRes.isFailure)
-    assertEquals("Firebase Auth is not initialized.", signInRes.exceptionOrNull()?.message)
+    fun assertFirebaseSessionError(res: Result<*>) {
+      org.junit.Assert.assertTrue(res.isFailure)
+      val ex = res.exceptionOrNull() as? com.duyuni.app.data.AuthException
+      assertEquals(com.duyuni.app.data.AuthError.FIREBASE_SESSION_UNAVAILABLE, ex?.error)
+      assertEquals(
+        com.duyuni.app.util.AppStringsProvider.English.authErrorFirebaseNotInitialized,
+        com.duyuni.app.util.AuthErrorResolver.resolve(ex, com.duyuni.app.util.AppStringsProvider.English)
+      )
+    }
 
-    val signUpRes = authManager.signUpWithEmail("user@example.com", "password123")
-    org.junit.Assert.assertTrue(signUpRes.isFailure)
-    assertEquals("Firebase Auth is not initialized.", signUpRes.exceptionOrNull()?.message)
-
-    val resendRes = authManager.resendVerificationEmail()
-    org.junit.Assert.assertTrue(resendRes.isFailure)
-    assertEquals("Firebase Auth is not initialized.", resendRes.exceptionOrNull()?.message)
-
-    val reauthPassRes = authManager.reauthenticateWithPassword("password123")
-    org.junit.Assert.assertTrue(reauthPassRes.isFailure)
-    assertEquals("Firebase Auth is not initialized.", reauthPassRes.exceptionOrNull()?.message)
+    assertFirebaseSessionError(authManager.signInWithEmail("user@example.com", "password123"))
+    assertFirebaseSessionError(authManager.signUpWithEmail("user@example.com", "password123"))
+    assertFirebaseSessionError(authManager.resendVerificationEmail())
+    assertFirebaseSessionError(authManager.reauthenticateWithPassword("password123"))
 
     val reauthGoogleRes = authManager.reauthenticateWithGoogle(context)
     org.junit.Assert.assertTrue(reauthGoogleRes.isFailure)
-    assertEquals("Google session is unavailable. Please sign in again.", reauthGoogleRes.exceptionOrNull()?.message)
+    val reauthGoogleEx = reauthGoogleRes.exceptionOrNull() as? com.duyuni.app.data.AuthException
+    assertEquals(com.duyuni.app.data.AuthError.GOOGLE_SESSION_UNAVAILABLE, reauthGoogleEx?.error)
+    assertEquals(
+      com.duyuni.app.util.AppStringsProvider.English.authErrorGoogleSessionUnavailable,
+      com.duyuni.app.util.AuthErrorResolver.resolve(reauthGoogleEx, com.duyuni.app.util.AppStringsProvider.English)
+    )
 
-    val changePassRes = authManager.changePassword("oldPass123", "newPass123")
-    org.junit.Assert.assertTrue(changePassRes.isFailure)
-    assertEquals("Firebase Auth is not initialized.", changePassRes.exceptionOrNull()?.message)
-
-    val createPassRes = authManager.createPassword("newPass123", context)
-    org.junit.Assert.assertTrue(createPassRes.isFailure)
-    assertEquals("Firebase Auth is not initialized.", createPassRes.exceptionOrNull()?.message)
-
-    val deletePassRes = authManager.deleteAccountWithPassword("password123") {}
-    org.junit.Assert.assertTrue(deletePassRes.isFailure)
-    assertEquals("Firebase Auth is not initialized.", deletePassRes.exceptionOrNull()?.message)
-
-    val deleteGoogleRes = authManager.deleteAccountWithGoogle(context) {}
-    org.junit.Assert.assertTrue(deleteGoogleRes.isFailure)
-    assertEquals("Firebase Auth is not initialized.", deleteGoogleRes.exceptionOrNull()?.message)
+    assertFirebaseSessionError(authManager.changePassword("oldPass123", "newPass123"))
+    assertFirebaseSessionError(authManager.createPassword("newPass123", context))
+    assertFirebaseSessionError(authManager.deleteAccountWithPassword("password123") {})
+    assertFirebaseSessionError(authManager.deleteAccountWithGoogle(context) {})
   }
 
   @Test

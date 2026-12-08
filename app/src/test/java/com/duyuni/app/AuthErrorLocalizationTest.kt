@@ -152,6 +152,33 @@ class AuthErrorLocalizationTest {
             AppStringsProvider.English.errorPasswordTooShort,
             AuthErrorResolver.resolve(shortPassEx, AppStringsProvider.English)
         )
+
+        // Blank display name
+        val emptyNameRes = authManager.updateDisplayName("   ")
+        val emptyNameEx = emptyNameRes.exceptionOrNull() as? AuthException
+        assertEquals(AuthError.DISPLAY_NAME_EMPTY, emptyNameEx?.error)
+        assertEquals(
+            AppStringsProvider.Arabic.authErrorDisplayNameEmpty,
+            AuthErrorResolver.resolve(emptyNameEx, AppStringsProvider.Arabic)
+        )
+
+        // Blank user ID on Firestore wipe
+        val blankUidRes = authManager.deleteFirestoreUserData("   ")
+        val blankUidEx = blankUidRes.exceptionOrNull() as? AuthException
+        assertEquals(AuthError.USER_ID_BLANK, blankUidEx?.error)
+        assertEquals(
+            AppStringsProvider.French.authErrorUserIdBlank,
+            AuthErrorResolver.resolve(blankUidEx, AppStringsProvider.French)
+        )
+
+        // Google session unavailable
+        val googleUnavailableRes = authManager.reauthenticateWithGoogle(context)
+        val googleUnavailableEx = googleUnavailableRes.exceptionOrNull() as? AuthException
+        assertEquals(AuthError.GOOGLE_SESSION_UNAVAILABLE, googleUnavailableEx?.error)
+        assertEquals(
+            AppStringsProvider.English.authErrorGoogleSessionUnavailable,
+            AuthErrorResolver.resolve(googleUnavailableEx, AppStringsProvider.English)
+        )
     }
 
     @Test
@@ -169,5 +196,32 @@ class AuthErrorLocalizationTest {
                 AuthErrorResolver.resolve(normalSignInCancel, strings)
             )
         }
+    }
+
+    @Test
+    fun ghostSessionIsClearedWhenFirebaseSessionEnforcedAndCurrentUserIsNull() {
+        val prefs = context.getSharedPreferences("dain_auth_prefs", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("user_id", "ghost_uid_123")
+            .putString("email", "ghost@example.com")
+            .putString("display_name", "Ghost User")
+            .putBoolean("is_email_verified", true)
+            .commit()
+
+        authManager.enforceFirebaseSessionCheckOverride = true
+        authManager.reloadSessionForTesting()
+
+        assertEquals(com.duyuni.app.data.AuthState.Unauthenticated, authManager.authState.value)
+        assertEquals(null, authManager.currentSession.value)
+        assertEquals(null, prefs.getString("user_id", null))
+        assertEquals(null, prefs.getString("email", null))
+
+        // Reconcile also clears in-memory non-guest ghost session
+        authManager.setSessionForTesting(
+            UserSession("ghost_uid_123", "ghost@example.com", "Ghost User", null, false, true)
+        )
+        authManager.reconcileGhostSessionIfNeeded()
+        assertEquals(com.duyuni.app.data.AuthState.Unauthenticated, authManager.authState.value)
+        assertEquals(null, authManager.currentSession.value)
     }
 }

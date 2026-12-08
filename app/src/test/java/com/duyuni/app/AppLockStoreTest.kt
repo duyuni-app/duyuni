@@ -192,4 +192,56 @@ class AppLockStoreTest {
         assertFalse(monotonicStore.isLockedOut())
         assertEquals(0L, monotonicStore.getLockoutUntil())
     }
+
+    @Test
+    fun setPinUsesHardenedHashAndSupportsKeystoreHmacAndLegacyUpgrade() {
+        val prefs = context.getSharedPreferences("app_lock_prefs", Context.MODE_PRIVATE)
+
+        // 1. Default Robolectric fallback uses hardened PBKDF2-HMAC-SHA256 (not plain SHA-256)
+        store.setPin("2468")
+        val salt = prefs.getString("pin_salt", null)!!
+        val storedHash = prefs.getString("pin_hash", null)!!
+        assertTrue(storedHash.startsWith("pbkdf2_sha256_v2:"))
+        assertNotEquals(AppLockStore.legacySha256HashPin("2468", salt), storedHash)
+        assertTrue(store.verifyPin("2468"))
+        assertFalse(store.verifyPin("1357"))
+
+        // 2. Keystore HMAC path (simulated hardware HMAC signer) stores ks_hmac_v2: prefix and verifies
+        val ksStore = AppLockStore(context).apply {
+            testKeystoreMacSigner = { saltBytes, inputBytes ->
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                md.update(byteArrayOf(0x42, 0x24))
+                md.update(saltBytes)
+                md.digest(inputBytes)
+            }
+        }
+        ksStore.setPin("9012")
+        val ksHash = prefs.getString("pin_hash", null)!!
+        assertTrue(ksHash.startsWith("ks_hmac_v2:"))
+        assertTrue(ksStore.verifyPin("9012"))
+        assertFalse(ksStore.verifyPin("0000"))
+
+        // 3. Legacy SHA-256 hash is accepted once and transparently upgraded to hardened hash
+        val legacySalt = "00112233445566778899aabbccddeeff"
+        val legacyHash = AppLockStore.legacySha256HashPin("4321", legacySalt)
+        prefs.edit()
+            .putString("pin_salt", legacySalt)
+            .putString("pin_hash", legacyHash)
+            .putBoolean("app_lock_enabled", true)
+            .commit()
+        assertTrue(store.verifyPin("4321"))
+        val upgradedHash = prefs.getString("pin_hash", null)!!
+        assertTrue(upgradedHash.startsWith("pbkdf2_sha256_v2:"))
+        assertTrue(store.verifyPin("4321"))
+    }
+
+    @Test
+    fun recordFailedAttemptPersistsSynchronouslyAcrossStoreInstances() {
+        store.recordFailedAttempt()
+        store.recordFailedAttempt()
+        assertEquals(2, AppLockStore(context).getFailedAttempts())
+
+        store.clearFailedAttempts()
+        assertEquals(0, AppLockStore(context).getFailedAttempts())
+    }
 }

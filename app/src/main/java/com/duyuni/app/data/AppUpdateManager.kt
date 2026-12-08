@@ -15,15 +15,23 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.net.URI
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
@@ -105,6 +113,25 @@ class AppUpdateManager(
         const val CACHE_DIR_NAME = "updates"
         const val DEFAULT_APK_NAME = "app-release.apk"
         const val USER_AGENT = "Duyuni-Update"
+        const val ALLOWED_APK_URL_PREFIX = "https://github.com/duyuni-app/duyuni/releases/download/"
+        const val MAX_APK_SIZE_BYTES = 100L * 1024L * 1024L
+
+        fun isAllowedApkUrl(rawUrl: String): Boolean {
+            val url = rawUrl.trim()
+            if (!url.startsWith(ALLOWED_APK_URL_PREFIX)) return false
+            val remainder = url.removePrefix(ALLOWED_APK_URL_PREFIX)
+            if (remainder.isBlank() || remainder.contains("..")) return false
+            val uri = try {
+                URI(url)
+            } catch (_: Exception) {
+                return false
+            }
+            return uri.scheme == "https" &&
+                uri.host.equals("github.com", ignoreCase = true) &&
+                uri.userInfo == null &&
+                uri.rawPath?.startsWith("/duyuni-app/duyuni/releases/download/") == true &&
+                !uri.rawPath.contains("..")
+        }
 
         private fun formatExceptionReason(e: Exception): String {
             val type = e::class.java.simpleName.ifBlank { "Exception" }
@@ -260,10 +287,8 @@ class AppUpdateManager(
             }
 
             val apkUrl = payload.apkUrl?.trim().orEmpty()
-            val isAllowedGithubUrl = apkUrl.startsWith("https://github.com/", ignoreCase = true) ||
-                apkUrl.startsWith("https://objects.githubusercontent.com/", ignoreCase = true)
-            if (!isAllowedGithubUrl) {
-                val errorMsg = "Invalid APK download URL: only trusted GitHub HTTPS URLs are allowed"
+            if (!isAllowedApkUrl(apkUrl)) {
+                val errorMsg = "Invalid APK download URL: must match $ALLOWED_APK_URL_PREFIX"
                 Log.e("AppUpdateManager", errorMsg)
                 _updateStatus.value = UpdateStatus.Error(errorMsg)
                 return@withContext Result.failure(SecurityException(errorMsg))
@@ -333,6 +358,12 @@ class AppUpdateManager(
         }
 
         val apkAsset = updateInfo.asset
+        if (apkAsset.sizeBytes > MAX_APK_SIZE_BYTES) {
+            val errorMsg = "APK size (${apkAsset.sizeBytes} bytes) exceeds maximum allowed limit of $MAX_APK_SIZE_BYTES bytes"
+            _updateStatus.value = UpdateStatus.Error(errorMsg)
+            return@withContext Result.failure(IOException(errorMsg))
+        }
+
         val targetFileName = apkAsset.name.ifBlank { DEFAULT_APK_NAME }
         val updatesDir = File(context.cacheDir, CACHE_DIR_NAME)
         if (!updatesDir.exists()) {
@@ -344,6 +375,13 @@ class AppUpdateManager(
 
         _updateStatus.value = UpdateStatus.Downloading(0, 0L, apkAsset.sizeBytes)
 
+        var call: Call? = null
+        val completionHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                call?.cancel()
+            }
+        }
+
         try {
             val request = Request.Builder()
                 .url(apkAsset.downloadUrl)
@@ -351,16 +389,50 @@ class AppUpdateManager(
                 .get()
                 .build()
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    val statusDetail = response.message.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
-                    val errorMsg = "Download failed with HTTP ${response.code}$statusDetail"
+            val activeCall = client.newCall(request)
+            call = activeCall
+
+            val response = suspendCancellableCoroutine<Response> { cont ->
+                cont.invokeOnCancellation {
+                    activeCall.cancel()
+                    if (tempFile.exists()) tempFile.delete()
+                }
+                activeCall.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(e)
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (cont.isActive) {
+                            cont.resume(response) { _, _, _ ->
+                                response.close()
+                            }
+                        } else {
+                            response.close()
+                        }
+                    }
+                })
+            }
+
+            response.use { res ->
+                if (!res.isSuccessful) {
+                    val statusDetail = res.message.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                    val errorMsg = "Download failed with HTTP ${res.code}$statusDetail"
                     _updateStatus.value = UpdateStatus.Error(errorMsg)
-                    return@withContext Result.failure(java.io.IOException(errorMsg))
+                    return@withContext Result.failure(IOException(errorMsg))
                 }
 
-                val body = response.body ?: throw IllegalStateException("Empty response body")
-                val totalBytes = if (apkAsset.sizeBytes > 0) apkAsset.sizeBytes else body.contentLength()
+                val body = res.body ?: throw IllegalStateException("Empty response body")
+                val contentLength = body.contentLength()
+                if (contentLength > MAX_APK_SIZE_BYTES) {
+                    val errorMsg = "APK Content-Length ($contentLength bytes) exceeds maximum allowed limit of $MAX_APK_SIZE_BYTES bytes"
+                    _updateStatus.value = UpdateStatus.Error(errorMsg)
+                    return@withContext Result.failure(IOException(errorMsg))
+                }
+
+                val totalBytes = if (apkAsset.sizeBytes > 0) apkAsset.sizeBytes else contentLength
 
                 body.byteStream().use { input ->
                     FileOutputStream(tempFile).use { output ->
@@ -370,8 +442,12 @@ class AppUpdateManager(
                         var read: Int
 
                         while (input.read(buffer).also { read = it } != -1) {
-                            output.write(buffer, 0, read)
+                            currentCoroutineContext().ensureActive()
                             bytesDownloaded += read
+                            if (bytesDownloaded > MAX_APK_SIZE_BYTES) {
+                                throw IOException("APK download exceeded maximum allowed size of $MAX_APK_SIZE_BYTES bytes")
+                            }
+                            output.write(buffer, 0, read)
 
                             val percent = if (totalBytes > 0) {
                                 ((bytesDownloaded * 100) / totalBytes).toInt().coerceIn(0, 100)
@@ -388,6 +464,8 @@ class AppUpdateManager(
                         output.flush()
                     }
                 }
+
+                currentCoroutineContext().ensureActive()
 
                 val actualSha256 = computeSha256(tempFile)
                 if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
@@ -411,12 +489,17 @@ class AppUpdateManager(
                 _updateStatus.value = UpdateStatus.Downloaded(targetFile, updateInfo)
                 Result.success(targetFile)
             }
+        } catch (e: CancellationException) {
+            if (tempFile.exists()) tempFile.delete()
+            throw e
         } catch (e: Exception) {
             Log.e("AppUpdateManager", "Failed to download update: ${e.message}", e)
             if (tempFile.exists()) tempFile.delete()
             val detailedError = formatExceptionReason(e)
             _updateStatus.value = UpdateStatus.Error(detailedError, e)
             Result.failure(e)
+        } finally {
+            completionHandle?.dispose()
         }
     }
 

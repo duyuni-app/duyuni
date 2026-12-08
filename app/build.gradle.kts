@@ -52,9 +52,6 @@ android {
     versionName = "2.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    if (!file("${project.projectDir}/google-services.json").exists()) {
-      resValue("string", "default_web_client_id", "")
-    }
   }
 
   signingConfigs {
@@ -84,7 +81,12 @@ android {
         signingConfig = signingConfigs.getByName("release")
       }
     }
-    debug { signingConfig = signingConfigs.getByName("debugConfig") }
+    debug {
+      signingConfig = signingConfigs.getByName("debugConfig")
+      if (!file("${project.projectDir}/google-services.json").exists()) {
+        resValue("string", "default_web_client_id", "")
+      }
+    }
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -124,7 +126,21 @@ secrets {
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
 }
 
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+val isReleaseBuildRequested = gradle.startParameter.taskNames.any {
+  it.contains("release", ignoreCase = true)
+}
+
+googleServices {
+  missingGoogleServicesStrategy = if (isReleaseBuildRequested) {
+    MissingGoogleServicesStrategy.ERROR
+  } else {
+    MissingGoogleServicesStrategy.WARN
+  }
+}
+
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
+}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
@@ -319,4 +335,39 @@ tasks.matching {
     it.name == "signReleaseBundle"
 }.configureEach {
   dependsOn(verifyReleaseSigning)
+}
+
+abstract class VerifyReleaseGoogleServicesTask : DefaultTask() {
+  @get:Input
+  abstract val googleServicesConfigured: Property<Boolean>
+
+  @get:Input
+  abstract val googleServicesPath: Property<String>
+
+  @TaskAction
+  fun verify() {
+    if (!googleServicesConfigured.get()) {
+      throw GradleException(
+        "google-services.json is missing or empty! Release builds require a valid Firebase " +
+          "configuration at ${googleServicesPath.get()} so default_web_client_id is not empty."
+      )
+    }
+  }
+}
+
+val googleServicesFile = file("${project.projectDir}/google-services.json")
+val verifyReleaseGoogleServices = tasks.register<VerifyReleaseGoogleServicesTask>("verifyReleaseGoogleServices") {
+  description = "Fails release builds if google-services.json is missing or empty"
+  googleServicesConfigured.set(googleServicesFile.exists() && googleServicesFile.length() > 0L)
+  googleServicesPath.set(googleServicesFile.absolutePath)
+}
+
+tasks.matching {
+  it.name == "preReleaseBuild" ||
+    it.name == "processReleaseGoogleServices" ||
+    it.name == "packageRelease" ||
+    it.name == "packageReleaseBundle" ||
+    it.name == "signReleaseBundle"
+}.configureEach {
+  dependsOn(verifyReleaseGoogleServices)
 }

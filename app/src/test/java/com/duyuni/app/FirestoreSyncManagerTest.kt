@@ -1001,4 +1001,89 @@ class FirestoreSyncManagerTest {
         assertEquals(listOf(150, 10), fakeTransport.pushedPeopleBatchSizes)
         assertTrue(db.personDao().getDirtyPeople(userId).isEmpty())
     }
+
+    @Test
+    fun syncUserData_reconcilesReminderAlarmsAfterPullMerge() = runBlocking {
+        val userId = "user_rel_a01"
+        val now = System.currentTimeMillis()
+        val person = Person(id = "p_rel_a01", userId = userId, firstName = "Youssef", updatedAt = 1000L)
+        val futureDue = now + java.util.concurrent.TimeUnit.DAYS.toMillis(5)
+
+        val txPaidLocallySoonToBeRemote = DebtTransaction(
+            id = "tx_becomes_paid",
+            userId = userId,
+            personId = person.id,
+            type = TransactionType.LENT,
+            amount = 1000.0,
+            dueDate = futureDue,
+            reminderDaysBefore = 1,
+            status = DebtStatus.ACTIVE,
+            updatedAt = 1000L
+        )
+        val txDeletedSoonToBeRemote = DebtTransaction(
+            id = "tx_becomes_deleted",
+            userId = userId,
+            personId = person.id,
+            type = TransactionType.BORROWED,
+            amount = 2000.0,
+            dueDate = futureDue,
+            reminderDaysBefore = 1,
+            status = DebtStatus.ACTIVE,
+            updatedAt = 1000L
+        )
+        val txRemoteNewFuture = DebtTransaction(
+            id = "tx_remote_future",
+            userId = userId,
+            personId = person.id,
+            type = TransactionType.LENT,
+            amount = 3000.0,
+            dueDate = futureDue,
+            reminderDaysBefore = 2,
+            status = DebtStatus.ACTIVE,
+            updatedAt = 3000L
+        )
+
+        db.personDao().insertSyncedPeople(listOf(person))
+        db.transactionDao().insertSyncedTransactions(listOf(txPaidLocallySoonToBeRemote, txDeletedSoonToBeRemote))
+
+        // Arm alarms for both initial active transactions
+        com.duyuni.app.notifications.ReminderScheduler.scheduleReminder(context, txPaidLocallySoonToBeRemote, person.fullName)
+        com.duyuni.app.notifications.ReminderScheduler.scheduleReminder(context, txDeletedSoonToBeRemote, person.fullName)
+
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        val shadowAlarmManager = org.robolectric.Shadows.shadowOf(alarmManager)
+        assertEquals(2, shadowAlarmManager.scheduledAlarms.size)
+
+        // Remote marks one PAID, soft-deletes the other, and adds a new active future transaction
+        fakeTransport.remoteTransactions = listOf(
+            txPaidLocallySoonToBeRemote.copy(status = DebtStatus.PAID, updatedAt = 2000L),
+            txDeletedSoonToBeRemote.copy(isDeleted = true, updatedAt = 2000L),
+            txRemoteNewFuture
+        )
+
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertEquals(1, shadowAlarmManager.scheduledAlarms.size)
+        val expectedTrigger = futureDue - java.util.concurrent.TimeUnit.DAYS.toMillis(2)
+        assertEquals(expectedTrigger, shadowAlarmManager.scheduledAlarms.single().triggerAtTime)
+    }
+
+    @Test
+    fun syncUserData_remoteFetchTimeoutAbortsGracefullyAndReleasesMutex() = runBlocking {
+        val userId = "user_fetch_timeout"
+        syncManager.fetchTimeoutMs = 150L
+        fakeTransport.fetchDelayMs = 600L
+
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.ERROR, syncManager.syncState.value.status)
+        val errMsg = syncManager.syncState.value.message as? SyncMessage.Error
+        assertTrue(errMsg?.detail?.contains("Timed out fetching", ignoreCase = true) == true)
+
+        // Mutex must be released cleanly so a subsequent fast sync succeeds
+        fakeTransport.fetchDelayMs = 0L
+        syncManager.syncUserData(userId)
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+    }
 }

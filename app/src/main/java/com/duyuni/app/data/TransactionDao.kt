@@ -22,6 +22,9 @@ interface TransactionDao {
     @Query("SELECT * FROM debt_transactions WHERE userId = :userId AND isDeleted = 0")
     suspend fun getTransactionsListDirect(userId: String): List<DebtTransaction>
 
+    @Query("SELECT * FROM debt_transactions WHERE id = :id LIMIT 1")
+    suspend fun getTransactionByIdDirect(id: String): DebtTransaction?
+
     @Query("SELECT * FROM debt_transactions WHERE userId = :userId")
     suspend fun getAllTransactionsListDirect(userId: String): List<DebtTransaction>
 
@@ -63,6 +66,9 @@ interface TransactionDao {
 
     @Query("UPDATE debt_transactions SET isDirty = 1 WHERE id IN (:ids)")
     suspend fun markTransactionsDirty(ids: List<String>)
+
+    @Query("UPDATE debt_transactions SET isDirty = 1 WHERE userId = :userId")
+    suspend fun markAllTransactionsDirtyForUser(userId: String)
 
     @Query("UPDATE debt_transactions SET isDeleted = 1, updatedAt = :timestamp, isDirty = 1 WHERE id = :id AND isDeleted = 0")
     suspend fun markTransactionDeleted(id: String, timestamp: Long = System.currentTimeMillis()): Int

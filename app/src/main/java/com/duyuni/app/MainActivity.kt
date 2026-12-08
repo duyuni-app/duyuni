@@ -2,6 +2,7 @@ package com.duyuni.app
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -89,18 +90,41 @@ import kotlinx.coroutines.flow.collectLatest
 
 class MainActivity : ComponentActivity() {
 
+    private var notificationTxIdState by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (BuildConfig.DEBUG) {
             android.util.Log.d("UnifiedFlowLog", "[MainActivity.onCreate] savedInstanceStateExists=${savedInstanceState != null}")
         }
+        notificationTxIdState = extractNotificationTxId(intent)
         com.duyuni.app.util.AppThemeManager.init(this)
         enableEdgeToEdge()
         setContent {
             DainTheme {
-                DainApp()
+                DainApp(
+                    pendingTxIdFromIntent = notificationTxIdState,
+                    onConsumePendingTxIdIntent = {
+                        notificationTxIdState = null
+                        intent?.removeExtra(com.duyuni.app.notifications.DebtReminderReceiver.EXTRA_TX_ID)
+                    }
+                )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        notificationTxIdState = extractNotificationTxId(intent)
+    }
+
+    companion object {
+        internal fun extractNotificationTxId(intent: Intent?): String? {
+            return intent
+                ?.getStringExtra(com.duyuni.app.notifications.DebtReminderReceiver.EXTRA_TX_ID)
+                ?.takeIf { it.isNotBlank() }
         }
     }
 
@@ -151,7 +175,11 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun DainApp(viewModel: MainViewModel = viewModel()) {
+fun DainApp(
+    viewModel: MainViewModel = viewModel(),
+    pendingTxIdFromIntent: String? = null,
+    onConsumePendingTxIdIntent: () -> Unit = {}
+) {
     val currentLanguage by viewModel.currentLanguage.collectAsState()
     val authState by viewModel.authState.collectAsState()
     val syncState by viewModel.syncState.collectAsState()
@@ -193,10 +221,30 @@ fun DainApp(viewModel: MainViewModel = viewModel()) {
     val showAppLockRecovery by viewModel.showAppLockRecoveryDialog.collectAsState()
     val showAppLockSetPin by viewModel.showAppLockSetPinDialog.collectAsState()
     val appLockEnabled by viewModel.appLockEnabled.collectAsState()
+    val pendingNotificationTxId by viewModel.pendingNotificationTxId.collectAsState()
 
-    var hasEnteredApp by rememberSaveable { mutableStateOf(false) }
+    var hasEnteredApp by rememberSaveable { mutableStateOf(!pendingTxIdFromIntent.isNullOrBlank()) }
     var showUnifiedLoginPrompt by rememberSaveable { mutableStateOf(true) }
     var isArchivedScreenOpen by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(pendingTxIdFromIntent) {
+        if (!pendingTxIdFromIntent.isNullOrBlank()) {
+            hasEnteredApp = true
+            viewModel.openTransactionFromNotification(pendingTxIdFromIntent)
+            onConsumePendingTxIdIntent()
+        }
+    }
+
+    LaunchedEffect(pendingNotificationTxId, authState, isAppLocked) {
+        val txId = pendingNotificationTxId
+        val session = (authState as? AuthState.Authenticated)?.session
+        if (!txId.isNullOrBlank() && session != null && !isAppLocked) {
+            val navigated = viewModel.resolvePendingNotificationNavigation(txId, session.userId)
+            if (navigated) {
+                isArchivedScreenOpen = false
+            }
+        }
+    }
 
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }

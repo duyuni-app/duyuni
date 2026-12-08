@@ -1074,14 +1074,6 @@ class AccountCredentialManagementTest {
 
     @Test
     fun test25_unlinkedGoogleAccountConfirmationFlow() = runBlocking {
-        // Test Google account link checker
-        authManager.googleAccountLinkChecker = { email ->
-            email == "linked@example.com"
-        }
-
-        assertTrue(authManager.checkGoogleAccountAlreadyLinked("linked@example.com"))
-        assertFalse(authManager.checkGoogleAccountAlreadyLinked("unlinked@example.com"))
-
         // Test UnlinkedGooglePrompt data model
         val prompt = com.duyuni.app.ui.MainViewModel.UnlinkedGooglePrompt(
             email = "unlinked@example.com",

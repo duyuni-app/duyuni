@@ -25,12 +25,18 @@ import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.SetOptions
 import android.util.Log
 import android.util.Patterns
+import androidx.room.withTransaction
 import com.duyuni.app.BuildConfig
 import com.duyuni.app.R
+import com.duyuni.app.notifications.ReminderScheduler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.security.MessageDigest
 import java.util.UUID
 import kotlin.coroutines.resume
@@ -304,7 +310,8 @@ class AuthManager(private val context: Context) {
         suspend fun updateEmail(newEmail: String): Result<Unit> = Result.success(Unit)
         suspend fun verifyBeforeUpdateEmail(newEmail: String): Result<Unit> = Result.success(Unit)
         suspend fun reloadUser(): Result<Unit> = Result.success(Unit)
-        suspend fun signIn(email: String, pass: String): Result<FirebaseUser?> = Result.failure(Exception("Not implemented"))
+        suspend fun signIn(email: String, pass: String): Result<FirebaseUser?> =
+            Result.failure(AuthException(AuthError.SIGN_IN_FAILED))
         fun getCurrentEmail(): String? = null
         fun isEmailVerified(): Boolean = true
     }
@@ -312,6 +319,7 @@ class AuthManager(private val context: Context) {
     internal var testFirebaseOps: FirebaseEmailTestOps? = null
 
     private var firebaseAuth: FirebaseAuth? = null
+    internal var appDbOverride: AppDatabase? = null
     internal var firestoreDeleter: (suspend (userId: String) -> Result<Unit>)? = null
     internal var authUserDeleter: (suspend (user: FirebaseUser) -> Result<Unit>)? = null
     internal var googleReauthenticator: (suspend (user: FirebaseUser?, context: Context) -> Result<Unit>)? = null
@@ -371,29 +379,6 @@ class AuthManager(private val context: Context) {
             }
         } catch (e: Exception) {
             Result.failure(e)
-        }
-    }
-
-    internal var googleAccountLinkChecker: (suspend (email: String) -> Boolean)? = null
-
-    suspend fun checkGoogleAccountAlreadyLinked(email: String): Boolean {
-        if (BuildConfig.DEBUG) {
-            val customChecker = googleAccountLinkChecker
-            if (customChecker != null) {
-                return customChecker(email)
-            }
-        }
-        val auth = firebaseAuth ?: return false
-        return try {
-            val signInMethods = suspendCancellableCoroutine<List<String>?> { cont ->
-                auth.fetchSignInMethodsForEmail(email.trim())
-                    .addOnSuccessListener { cont.resume(it.signInMethods) }
-                    .addOnFailureListener { cont.resume(null) }
-            }
-            signInMethods?.contains("google.com") == true
-        } catch (e: Exception) {
-            Log.w("AuthManager", "Error checking if Google account is linked: ${e.message}")
-            false
         }
     }
 
@@ -508,10 +493,55 @@ class AuthManager(private val context: Context) {
         }
     }
 
+    internal var enforceFirebaseSessionCheckOverride: Boolean? = null
+
+    internal fun reloadSessionForTesting() {
+        if (!BuildConfig.DEBUG) return
+        val existing = loadExistingSession()
+        if (existing != null) {
+            _currentSession.value = existing
+            _authState.value = if (existing.isEmailVerified) {
+                AuthState.Authenticated(existing)
+            } else {
+                AuthState.NeedsEmailVerification(existing)
+            }
+        } else {
+            _currentSession.value = null
+            _authState.value = AuthState.Unauthenticated
+        }
+    }
+
+    fun reconcileGhostSessionIfNeeded() {
+        if (isReplacingGoogleProvider || isPendingNewGoogleUserConfirmation) return
+        val activeFirebaseAuth = firebaseAuth
+        val shouldEnforce = activeFirebaseAuth != null || (BuildConfig.DEBUG && enforceFirebaseSessionCheckOverride == true)
+        if (!shouldEnforce) return
+
+        val user = activeFirebaseAuth?.currentUser
+        if (user == null || user.isAnonymous || user.email.isNullOrBlank()) {
+            val hasPrefsSession = !prefs.getString(KEY_USER_ID, null).isNullOrBlank() ||
+                !prefs.getString(KEY_EMAIL, null).isNullOrBlank()
+            val hasMemorySession = _currentSession.value != null && !isGuestMode()
+            if (hasPrefsSession || hasMemorySession) {
+                Log.w("AuthManager", "Detected ghost session without active FirebaseAuth user; forcing local sign-out.")
+                try {
+                    activeFirebaseAuth?.signOut()
+                } catch (_: Exception) {}
+                clearSession()
+                _currentSession.value = null
+                _authState.value = AuthState.Unauthenticated
+            }
+        }
+    }
+
     private fun loadExistingSession(): UserSession? {
+        val activeFirebaseAuth = firebaseAuth
+        val shouldEnforceFirebaseSession =
+            activeFirebaseAuth != null || (BuildConfig.DEBUG && enforceFirebaseSessionCheckOverride == true)
+
         // 1. Check official Firebase Auth session if available
-        if (firebaseAuth != null) {
-            val user = firebaseAuth?.currentUser
+        if (shouldEnforceFirebaseSession) {
+            val user = activeFirebaseAuth?.currentUser
             if (BuildConfig.DEBUG) {
                 Log.d("UnifiedFlowLog", "[loadExistingSession] firebaseAuth.currentUser exists=${user != null}, uid=${maskUid(user?.uid)}, email=${maskEmail(user?.email)}")
             }
@@ -540,9 +570,21 @@ class AuthManager(private val context: Context) {
                 saveSession(session)
                 return session
             }
+
+            // Firebase Auth is active, yet currentUser is null/anonymous/invalid -> force local sign-out & clear ghost session
+            val hadSavedSession = !prefs.getString(KEY_USER_ID, null).isNullOrBlank() ||
+                !prefs.getString(KEY_EMAIL, null).isNullOrBlank()
+            if (hadSavedSession) {
+                Log.w("AuthManager", "FirebaseAuth currentUser is null while SharedPreferences holds a saved session; clearing ghost session.")
+                try {
+                    activeFirebaseAuth?.signOut()
+                } catch (_: Exception) {}
+                clearSession()
+            }
+            return null
         }
 
-        // 2. Check saved session in SharedPreferences
+        // 2. Fallback to saved session in SharedPreferences only when FirebaseAuth is unavailable (e.g. unit tests)
         val savedUserId = prefs.getString(KEY_USER_ID, null)
         val savedEmail = prefs.getString(KEY_EMAIL, null)
         if (BuildConfig.DEBUG) {
@@ -672,10 +714,15 @@ class AuthManager(private val context: Context) {
                 val db = FirebaseFirestore.getInstance()
                 val docRef = db.collection("users").document(userId)
 
-                val snapshot = suspendCancellableCoroutine { cont ->
-                    docRef.get()
-                        .addOnSuccessListener { cont.resume(it) }
-                        .addOnFailureListener { cont.resume(null) }
+                val snapshot = withTimeoutOrNull(10_000L) {
+                    suspendCancellableCoroutine { cont ->
+                        docRef.get()
+                            .addOnSuccessListener { if (cont.isActive) cont.resume(it) }
+                            .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+                    }
+                }
+                if (snapshot == null) {
+                    Log.w("AuthManager", "User profile fetch returned null or timed out; continuing locally")
                 }
 
                 if (snapshot != null && snapshot.exists()) {
@@ -705,13 +752,19 @@ class AuthManager(private val context: Context) {
                     profileData["createdAt"] = System.currentTimeMillis()
                 }
 
-                suspendCancellableCoroutine<Unit> { cont ->
-                    docRef.set(profileData, SetOptions.merge())
-                        .addOnSuccessListener { cont.resume(Unit) }
-                        .addOnFailureListener { e ->
-                            Log.w("AuthManager", "Error storing user profile to Firestore: ${e.message}")
-                            cont.resume(Unit)
-                        }
+                val writeCompleted = withTimeoutOrNull(10_000L) {
+                    suspendCancellableCoroutine<Unit> { cont ->
+                        docRef.set(profileData, SetOptions.merge())
+                            .addOnSuccessListener { if (cont.isActive) cont.resume(Unit) }
+                            .addOnFailureListener { e ->
+                                Log.w("AuthManager", "Error storing user profile to Firestore: ${e.message}")
+                                if (cont.isActive) cont.resume(Unit)
+                            }
+                    }
+                    true
+                } ?: false
+                if (!writeCompleted) {
+                    Log.w("AuthManager", "Timed out storing user profile to Firestore after 10s; continuing locally")
                 }
             } else if (BuildConfig.DEBUG) {
                 val simulatedRemoteName = testRemoteDisplayNamesForTesting?.get(userId)?.takeIf { it.isNotBlank() }
@@ -776,7 +829,7 @@ class AuthManager(private val context: Context) {
         }
 
         val auth = firebaseAuth
-            ?: return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            ?: return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         return try {
                 val task = auth.signInWithEmailAndPassword(email.trim(), pass)
                 val user = suspendCancellableCoroutine<FirebaseUser?> { cont ->
@@ -785,7 +838,7 @@ class AuthManager(private val context: Context) {
                     }.addOnFailureListener { exc ->
                         cont.resumeWith(Result.failure(exc))
                     }
-                } ?: throw IllegalStateException("User not found")
+                } ?: throw AuthException(AuthError.USER_NOT_FOUND)
 
                 val isGoogle = user.providerData.any { it.providerId == "google.com" }
                 val isVerified = isGoogle || user.isEmailVerified
@@ -816,7 +869,7 @@ class AuthManager(private val context: Context) {
 
     suspend fun signUpWithEmail(email: String, pass: String): Result<UserSession> {
         val auth = firebaseAuth
-            ?: return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            ?: return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         return try {
                 val task = auth.createUserWithEmailAndPassword(email.trim(), pass)
                 val user = suspendCancellableCoroutine<FirebaseUser?> { cont ->
@@ -825,7 +878,7 @@ class AuthManager(private val context: Context) {
                     }.addOnFailureListener { exc ->
                         cont.resumeWith(Result.failure(exc))
                     }
-                } ?: throw IllegalStateException("Account creation failed")
+                } ?: throw AuthException(AuthError.ACCOUNT_CREATION_FAILED)
 
                 // Immediately send verification email
                 try {
@@ -909,9 +962,9 @@ class AuthManager(private val context: Context) {
 
     suspend fun resendVerificationEmail(): Result<Unit> {
         val auth = firebaseAuth
-            ?: return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            ?: return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         val user = auth.currentUser
-            ?: return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            ?: return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         return try {
             suspendCancellableCoroutine { cont ->
                 user.sendEmailVerification()
@@ -979,7 +1032,7 @@ class AuthManager(private val context: Context) {
                 if (credential !is CustomCredential ||
                     credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
                 ) {
-                    return Result.failure(IllegalStateException("Unsupported credential: ${credential.type}"))
+                    return Result.failure(AuthException(AuthError.UNSUPPORTED_CREDENTIAL_TYPE, detail = credential.type))
                 }
 
                 val googleIdTokenCredential = GoogleIdTokenCredential.createFrom(credential.data)
@@ -1061,7 +1114,7 @@ class AuthManager(private val context: Context) {
             }
 
             if (auth == null) {
-                return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+                return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
             }
             val firebaseCredential = GoogleAuthProvider.getCredential(idToken, null)
 
@@ -1077,7 +1130,7 @@ class AuthManager(private val context: Context) {
                 return Result.failure(e)
             }
 
-            val user = authResult.user ?: throw IllegalStateException("Firebase Google Sign-In returned null user")
+            val user = authResult.user ?: throw AuthException(AuthError.GOOGLE_SIGN_IN_NULL_USER)
             val isNewUser = authResult.additionalUserInfo?.isNewUser == true
 
             if (isNewUser && onConfirmCreateNewAccount != null) {
@@ -1152,9 +1205,9 @@ class AuthManager(private val context: Context) {
     suspend fun updateDisplayName(newDisplayName: String): Result<UserSession> {
         val trimmed = newDisplayName.trim()
         if (trimmed.isBlank()) {
-            return Result.failure(IllegalArgumentException("Display name cannot be empty"))
+            return Result.failure(AuthException(AuthError.DISPLAY_NAME_EMPTY))
         }
-        val current = _currentSession.value ?: return Result.failure(IllegalStateException("No active session"))
+        val current = _currentSession.value ?: return Result.failure(AuthException(AuthError.NO_ACTIVE_SESSION))
         val updated = current.copy(displayName = trimmed)
         prefs.edit().putString("custom_display_name_${updated.userId}", trimmed).apply()
         saveSession(updated)
@@ -1224,10 +1277,25 @@ class AuthManager(private val context: Context) {
         }
     }
 
+    private fun getDb(): AppDatabase = appDbOverride ?: AppDatabase.getInstance(context)
+
     fun signOut() {
         val caller = Exception().stackTrace.getOrNull(1)?.let { "${it.className}.${it.methodName}:${it.lineNumber}" } ?: "unknown"
         if (BuildConfig.DEBUG) {
             Log.d("UnifiedFlowLog", "[signOut] caller=$caller")
+        }
+        val activeUid = _currentSession.value?.userId ?: prefs.getString(KEY_USER_ID, null)
+        if (!activeUid.isNullOrBlank()) {
+            try {
+                runBlocking(Dispatchers.IO) {
+                    val txs = getDb().transactionDao().getAllTransactionsListDirect(activeUid)
+                    for (tx in txs) {
+                        ReminderScheduler.cancelReminder(context, tx.id)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("AuthManager", "Error cancelling reminders on signOut: ${e.message}")
+            }
         }
         try {
             firebaseAuth?.signOut()
@@ -1272,7 +1340,7 @@ class AuthManager(private val context: Context) {
             }
         }
         if (auth == null || user == null) {
-            return Result.failure(IllegalStateException("Google session is unavailable. Please sign in again."))
+            return Result.failure(AuthException(AuthError.GOOGLE_SESSION_UNAVAILABLE))
         }
         return try {
             val credentialManager = CredentialManager.create(activityContext)
@@ -1316,12 +1384,12 @@ class AuthManager(private val context: Context) {
             }
         }
         val auth = firebaseAuth
-            ?: return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            ?: return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         val user = auth.currentUser
-            ?: return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            ?: return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         val email = user.email ?: _currentSession.value?.email
         if (email.isNullOrBlank()) {
-            return Result.failure(IllegalStateException("No email associated with account"))
+            return Result.failure(AuthException(AuthError.NO_EMAIL_ASSOCIATED))
         }
         val credential = EmailAuthProvider.getCredential(email, password)
         return suspendCancellableCoroutine { cont ->
@@ -1714,7 +1782,7 @@ class AuthManager(private val context: Context) {
                 Result.failure(e)
             }
         } else {
-            Result.failure(IllegalStateException("No user"))
+            Result.failure(AuthException(AuthError.NO_ACTIVE_SESSION))
         }
 
         if (reloadResult.isFailure) {
@@ -1782,9 +1850,9 @@ class AuthManager(private val context: Context) {
         }
 
         val auth = firebaseAuth
-            ?: return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            ?: return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         val user = auth.currentUser
-            ?: return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            ?: return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
 
         val email = user.email ?: _currentSession.value?.email
             ?: return Result.failure(AuthException(AuthError.NO_EMAIL_ASSOCIATED))
@@ -1832,9 +1900,9 @@ class AuthManager(private val context: Context) {
         }
 
         val auth = firebaseAuth
-            ?: return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            ?: return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         val user = auth.currentUser
-            ?: return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            ?: return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
 
         val email = user.email ?: _currentSession.value?.email
             ?: return Result.failure(AuthException(AuthError.NO_EMAIL_ASSOCIATED))
@@ -2589,20 +2657,20 @@ class AuthManager(private val context: Context) {
         val hasDebugTestHooks = BuildConfig.DEBUG && (ops != null || (debugFirestoreDeleter != null && debugAuthDeleter != null))
 
         if ((auth == null || user == null) && !hasDebugTestHooks) {
-            return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         }
 
         val uid = user?.uid ?: _currentSession.value?.userId
-            ?: return Result.failure(IllegalStateException("No active user session found"))
+            ?: return Result.failure(AuthException(AuthError.NO_ACTIVE_SESSION))
 
         if (password.isBlank()) {
-            return Result.failure(IllegalArgumentException("Password cannot be empty"))
+            return Result.failure(AuthException(AuthError.PASSWORD_CANNOT_BE_EMPTY))
         }
 
         if (auth != null && user != null) {
             val email = user.email ?: _currentSession.value?.email
             if (email.isNullOrBlank()) {
-                return Result.failure(IllegalStateException("No email associated with account"))
+                return Result.failure(AuthException(AuthError.NO_EMAIL_ASSOCIATED))
             }
 
             // 1. Re-authenticate user and force-refresh ID token before deletion
@@ -2641,8 +2709,16 @@ class AuthManager(private val context: Context) {
                         .addOnFailureListener { cont.resume(Result.failure(it)) }
                 }
             if (deleteAuthResult.isFailure) {
-                Log.e("AuthManager", "Firebase Auth deletion failed; local data preserved: ${deleteAuthResult.exceptionOrNull()?.message}")
-                return deleteAuthResult
+                val authCause = deleteAuthResult.exceptionOrNull()
+                Log.e("AuthManager", "Firebase Auth deletion failed after cloud wipe; local data preserved and marked dirty: ${authCause?.message}")
+                recoverLocalSyncStateAfterPartialDeletion(uid)
+                return Result.failure(
+                    AuthException(
+                        error = AuthError.CLOUD_WIPED_AUTH_DELETE_FAILED,
+                        detail = authCause?.localizedMessage ?: authCause?.message,
+                        cause = authCause
+                    )
+                )
             }
 
             // 4. Delete local Room database data ONLY after remote Auth deletion succeeds
@@ -2670,8 +2746,16 @@ class AuthManager(private val context: Context) {
                 @Suppress("UNCHECKED_CAST")
                 val deleteAuthResult = (debugAuthDeleter as (suspend (FirebaseUser?) -> Result<Unit>)).invoke(dummyUser)
                 if (deleteAuthResult.isFailure) {
-                    Log.e("AuthManager", "Debug Auth deletion failed; local data preserved: ${deleteAuthResult.exceptionOrNull()?.message}")
-                    return deleteAuthResult
+                    val authCause = deleteAuthResult.exceptionOrNull()
+                    Log.e("AuthManager", "Debug Auth deletion failed after cloud wipe; local data preserved and marked dirty: ${authCause?.message}")
+                    recoverLocalSyncStateAfterPartialDeletion(uid)
+                    return Result.failure(
+                        AuthException(
+                            error = AuthError.CLOUD_WIPED_AUTH_DELETE_FAILED,
+                            detail = authCause?.localizedMessage ?: authCause?.message,
+                            cause = authCause
+                        )
+                    )
                 }
             }
             try {
@@ -2680,7 +2764,7 @@ class AuthManager(private val context: Context) {
                 return Result.failure(e)
             }
         } else {
-            return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         }
 
         // 5. Clear local session & state ONLY after all required deletion steps succeed
@@ -2702,10 +2786,10 @@ class AuthManager(private val context: Context) {
         val user = auth?.currentUser
         val hasDebugGoogleHook = BuildConfig.DEBUG && googleReauthenticator != null
         if ((auth == null || user == null) && !hasDebugGoogleHook) {
-            return Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            return Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         }
         val uid = user?.uid ?: _currentSession.value?.userId
-            ?: return Result.failure(IllegalStateException("No active user session found"))
+            ?: return Result.failure(AuthException(AuthError.NO_ACTIVE_SESSION))
 
         // 1. Re-authenticate via Google and force-refresh ID token
         val reauthResult = reauthenticateWithGoogle(activityContext)
@@ -2747,11 +2831,19 @@ class AuthManager(private val context: Context) {
             @Suppress("UNCHECKED_CAST")
             (debugAuthDeleter as (suspend (FirebaseUser?) -> Result<Unit>)).invoke(dummyUser)
         } else {
-            Result.failure(IllegalStateException("Firebase Auth is not initialized."))
+            Result.failure(AuthException(AuthError.FIREBASE_SESSION_UNAVAILABLE))
         }
         if (deleteAuthResult.isFailure) {
-            Log.e("AuthManager", "Firebase Auth deletion failed; local data preserved: ${deleteAuthResult.exceptionOrNull()?.message}")
-            return deleteAuthResult
+            val authCause = deleteAuthResult.exceptionOrNull()
+            Log.e("AuthManager", "Firebase Auth deletion failed after cloud wipe; local data preserved and marked dirty: ${authCause?.message}")
+            recoverLocalSyncStateAfterPartialDeletion(uid)
+            return Result.failure(
+                AuthException(
+                    error = AuthError.CLOUD_WIPED_AUTH_DELETE_FAILED,
+                    detail = authCause?.localizedMessage ?: authCause?.message,
+                    cause = authCause
+                )
+            )
         }
 
         // 4. Delete local Room database data ONLY after Auth deletion succeeds
@@ -2793,7 +2885,7 @@ class AuthManager(private val context: Context) {
 
     suspend fun deleteFirestoreUserData(userId: String): Result<Unit> {
         if (userId.isBlank()) {
-            return Result.failure(IllegalArgumentException("User ID cannot be blank"))
+            return Result.failure(AuthException(AuthError.USER_ID_BLANK))
         }
 
         // Check for test/injected deleter
@@ -2824,7 +2916,7 @@ class AuthManager(private val context: Context) {
         batchLimit: Long = 100L
     ): Result<Unit> {
         if (userId.isBlank()) {
-            return Result.failure(IllegalArgumentException("User ID cannot be blank"))
+            return Result.failure(AuthException(AuthError.USER_ID_BLANK))
         }
 
         return try {
@@ -2849,26 +2941,60 @@ class AuthManager(private val context: Context) {
                         for (doc in docs) {
                             batch.delete(doc.reference)
                         }
-                        suspendCancellableCoroutine<Unit> { cont ->
-                            batch.commit()
-                                .addOnSuccessListener { cont.resume(Unit) }
-                                .addOnFailureListener { cont.resumeWithException(it) }
+                        val committed = withTimeoutOrNull(10_000L) {
+                            suspendCancellableCoroutine<Unit> { cont ->
+                                batch.commit()
+                                    .addOnSuccessListener { if (cont.isActive) cont.resume(Unit) }
+                                    .addOnFailureListener { if (cont.isActive) cont.resumeWithException(it) }
+                            }
+                            true
+                        } ?: false
+                        if (!committed) {
+                            Log.e("AuthManager", "Timed out committing Firestore deletion batch for $collName after 10s")
+                            throw AuthException(AuthError.DELETE_CLOUD_DATA_TIMEOUT, detail = collName)
                         }
                     }
                 )
             }
 
             // Finally, delete the root document /users/{userId}
-            suspendCancellableCoroutine<Unit> { cont ->
-                userDoc.delete()
-                    .addOnSuccessListener { cont.resume(Unit) }
-                    .addOnFailureListener { cont.resumeWithException(it) }
+            val rootDeleted = withTimeoutOrNull(10_000L) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    userDoc.delete()
+                        .addOnSuccessListener { if (cont.isActive) cont.resume(Unit) }
+                        .addOnFailureListener { if (cont.isActive) cont.resumeWithException(it) }
+                }
+                true
+            } ?: false
+            if (!rootDeleted) {
+                Log.e("AuthManager", "Timed out deleting Firestore root user document after 10s")
+                throw AuthException(AuthError.DELETE_CLOUD_DATA_TIMEOUT, detail = "users/$userId")
             }
 
             Result.success(Unit)
         } catch (e: Exception) {
             Log.e("AuthManager", "Failed to delete Firestore data for user ${maskUid(userId)}", e)
             Result.failure(e)
+        }
+    }
+
+    private suspend fun recoverLocalSyncStateAfterPartialDeletion(uid: String) {
+        try {
+            FirestoreSyncManager.resetSyncCursor(context, uid)
+        } catch (e: Exception) {
+            Log.e("AuthManager", "Failed resetting sync cursor after partial deletion: ${e.message}", e)
+        }
+        try {
+            withContext(Dispatchers.IO) {
+                val db = getDb()
+                db.withTransaction {
+                    db.personDao().markAllPeopleDirtyForUser(uid)
+                    db.transactionDao().markAllTransactionsDirtyForUser(uid)
+                    db.repaymentDao().markAllRepaymentsDirtyForUser(uid)
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("AuthManager", "Failed marking local data dirty after partial deletion: ${e.message}", e)
         }
     }
 

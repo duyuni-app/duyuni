@@ -9,6 +9,8 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ApplicationProvider
+import com.duyuni.app.data.AuthError
+import com.duyuni.app.data.AuthException
 import com.duyuni.app.data.AuthManager
 import com.duyuni.app.data.AuthState
 import com.duyuni.app.data.FirestoreCollectionPaginator
@@ -274,7 +276,8 @@ class AccountDeletionTest {
         // Blank or invalid UID must fail immediately
         val blankResult = authManager.deleteFirestoreUserData("")
         assertTrue("Blank UID must fail", blankResult.isFailure)
-        assertTrue("Must be IllegalArgumentException", blankResult.exceptionOrNull() is IllegalArgumentException)
+        val blankEx = blankResult.exceptionOrNull() as? AuthException
+        assertEquals("Must be AuthError.USER_ID_BLANK", AuthError.USER_ID_BLANK, blankEx?.error)
 
         val whitespaceResult = authManager.deleteFirestoreUserData("   ")
         assertTrue("Whitespace UID must fail", whitespaceResult.isFailure)
@@ -609,5 +612,119 @@ class AccountDeletionTest {
         assertTrue(deleteResult.isSuccess)
         assertFalse(prefs.contains("google_photo_url_$uid"))
         assertFalse(prefs.contains("custom_display_name_$uid"))
+    }
+
+    @Test
+    fun testPartialDeletionAuthFailureResetsSyncCursorAndMarksLocalRowsDirty() = runBlocking {
+        val uid = "uid_partial_rollback"
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.duyuni.app.data.AppDatabase::class.java
+        ).allowMainThreadQueries().build()
+
+        try {
+            val person = com.duyuni.app.model.Person(id = "p_rb", userId = uid, firstName = "Ali", isDirty = false)
+            val tx = com.duyuni.app.model.DebtTransaction(
+                id = "tx_rb",
+                userId = uid,
+                personId = person.id,
+                type = com.duyuni.app.model.TransactionType.LENT,
+                amount = 1500.0,
+                isDirty = false
+            )
+            val rep = com.duyuni.app.model.Repayment(
+                id = "rep_rb",
+                userId = uid,
+                transactionId = tx.id,
+                personId = person.id,
+                amount = 500.0,
+                isDirty = false
+            )
+            db.personDao().insertSyncedPeople(listOf(person))
+            db.transactionDao().insertSyncedTransactions(listOf(tx))
+            db.repaymentDao().insertSyncedRepayments(listOf(rep))
+
+            val cursorPrefs = context.getSharedPreferences("sync_cursor_prefs", Context.MODE_PRIVATE)
+            cursorPrefs.edit()
+                .putLong("lastSyncServerTime_$uid", 987654L)
+                .putBoolean("initialDirtyBackfillDone_$uid", true)
+                .commit()
+
+            authManager.appDbOverride = db
+            authManager.setSessionForTesting(
+                UserSession(userId = uid, email = "rb@duyuni.com", displayName = "RB User", isLocalOnly = false, isEmailVerified = true)
+            )
+            authManager.testFirebaseOps = object : AuthManager.FirebaseEmailTestOps {
+                override fun getCurrentEmail(): String = "rb@duyuni.com"
+            }
+            authManager.firestoreDeleter = { Result.success(Unit) }
+            authManager.authUserDeleter = { Result.failure(IllegalStateException("Recent login required")) }
+
+            val res = authManager.deleteAccountWithPassword("valid_pass") {
+                fail("onCleanLocalData must not run when Auth deletion fails")
+            }
+
+            assertTrue(res.isFailure)
+            val authEx = res.exceptionOrNull() as? com.duyuni.app.data.AuthException
+            assertNotNull(authEx)
+            assertEquals(com.duyuni.app.data.AuthError.CLOUD_WIPED_AUTH_DELETE_FAILED, authEx?.error)
+
+            assertFalse("lastSyncServerTime must be cleared", cursorPrefs.contains("lastSyncServerTime_$uid"))
+            assertFalse("initialDirtyBackfillDone must be cleared", cursorPrefs.contains("initialDirtyBackfillDone_$uid"))
+            assertEquals(1, db.personDao().getDirtyPeople(uid).size)
+            assertEquals(1, db.transactionDao().getDirtyTransactions(uid).size)
+            assertEquals(1, db.repaymentDao().getDirtyRepayments(uid).size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun testSignOutAndDeleteAllUserDataCancelScheduledReminderAlarms() = runBlocking {
+        val uid = "uid_alarm_cleanup"
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.duyuni.app.data.AppDatabase::class.java
+        ).allowMainThreadQueries().build()
+
+        try {
+            val person = com.duyuni.app.model.Person(id = "p_alarm", userId = uid, firstName = "Nabil")
+            val tx = com.duyuni.app.model.DebtTransaction(
+                id = "tx_alarm_cleanup",
+                userId = uid,
+                personId = person.id,
+                type = com.duyuni.app.model.TransactionType.LENT,
+                amount = 2000.0,
+                dueDate = System.currentTimeMillis() + java.util.concurrent.TimeUnit.DAYS.toMillis(4),
+                reminderDaysBefore = 1,
+                status = com.duyuni.app.model.DebtStatus.ACTIVE
+            )
+            db.personDao().insertPerson(person)
+            db.transactionDao().insertTransaction(tx)
+
+            val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+            val shadowAlarmManager = org.robolectric.Shadows.shadowOf(alarmManager)
+
+            com.duyuni.app.notifications.ReminderScheduler.scheduleReminder(context, tx, person.fullName)
+            assertEquals(1, shadowAlarmManager.scheduledAlarms.size)
+
+            authManager.appDbOverride = db
+            authManager.setSessionForTesting(
+                UserSession(userId = uid, email = "alarm@duyuni.com", displayName = "Alarm User", isLocalOnly = false, isEmailVerified = true)
+            )
+            authManager.signOut()
+            assertEquals("signOut must cancel user reminder alarms", 0, shadowAlarmManager.scheduledAlarms.size)
+
+            // Re-arm and verify DebtRepository.deleteAllUserData also cancels alarms
+            com.duyuni.app.notifications.ReminderScheduler.scheduleReminder(context, tx, person.fullName)
+            assertEquals(1, shadowAlarmManager.scheduledAlarms.size)
+
+            val syncManager = com.duyuni.app.data.FirestoreSyncManager(context, db)
+            val repo = com.duyuni.app.data.DebtRepository(context, db, syncManager)
+            repo.deleteAllUserData(uid)
+            assertEquals("deleteAllUserData must cancel user reminder alarms", 0, shadowAlarmManager.scheduledAlarms.size)
+        } finally {
+            db.close()
+        }
     }
 }

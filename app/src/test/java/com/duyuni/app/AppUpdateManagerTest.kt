@@ -8,12 +8,21 @@ import com.duyuni.app.data.ReleaseAsset
 import com.duyuni.app.data.RemoteUpdatePayload
 import com.duyuni.app.data.UpdateInfo
 import com.duyuni.app.data.UpdateStatus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.BufferedSource
+import okio.Source
+import okio.Timeout
+import okio.buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -24,6 +33,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE)
@@ -75,7 +85,7 @@ class AppUpdateManagerTest {
                 RemoteUpdatePayload(
                     versionCode = 6L,
                     versionName = "1.5",
-                    apkUrl = "https://github.com/example/duyuni/releases/download/v1.5/app-release.apk",
+                    apkUrl = "https://github.com/duyuni-app/duyuni/releases/download/v1.5/app-release.apk",
                     sha256 = validSha256,
                     releaseTitle = "Duyuni v1.5",
                     releaseNotes = "Bug fixes",
@@ -93,7 +103,10 @@ class AppUpdateManagerTest {
         assertEquals(6, updateInfo.versionCode)
         assertEquals("1.5", updateInfo.versionName)
         assertEquals("v1.5", updateInfo.tagName)
-        assertEquals("https://github.com/example/duyuni/releases/download/v1.5/app-release.apk", updateInfo.asset.downloadUrl)
+        assertEquals(
+            "https://github.com/duyuni-app/duyuni/releases/download/v1.5/app-release.apk",
+            updateInfo.asset.downloadUrl
+        )
         assertEquals(validSha256, updateInfo.sha256)
         assertEquals(validSha256, updateInfo.asset.sha256)
         assertTrue(manager.updateStatus.value is UpdateStatus.Available)
@@ -106,7 +119,7 @@ class AppUpdateManagerTest {
                 RemoteUpdatePayload(
                     versionCode = 5L,
                     versionName = "1.4",
-                    apkUrl = "https://objects.githubusercontent.com/github-production-release-asset/app-release.apk",
+                    apkUrl = "https://github.com/duyuni-app/duyuni/releases/download/v1.4/app-release.apk",
                     sha256 = validSha256
                 )
             }
@@ -159,13 +172,39 @@ class AppUpdateManagerTest {
     }
 
     @Test
+    fun testCheckForUpdate_otherGithubRepoOrUserContentUrl_failsClosed() = runBlocking {
+        val disallowedUrls = listOf(
+            "https://github.com/example/duyuni/releases/download/v1.5/app-release.apk",
+            "https://objects.githubusercontent.com/github-production-release-asset/app-release.apk",
+            "https://github.com/duyuni-app/duyuni/releases/download/../../other/repo/app.apk",
+            "https://github.com/duyuni-app/duyuni/releases/download/"
+        )
+        for (url in disallowedUrls) {
+            val manager = AppUpdateManager(context).apply {
+                testUpdateConfigFetcher = {
+                    RemoteUpdatePayload(
+                        versionCode = 6L,
+                        versionName = "1.5",
+                        apkUrl = url,
+                        sha256 = validSha256
+                    )
+                }
+            }
+            val result = manager.checkForUpdate(currentVersion = "1.4", currentVersionCode = 5)
+            assertTrue("Expected SecurityException for URL: $url", result.isFailure)
+            assertTrue("Expected SecurityException for URL: $url", result.exceptionOrNull() is SecurityException)
+            assertTrue(manager.updateStatus.value is UpdateStatus.Error)
+        }
+    }
+
+    @Test
     fun testCheckForUpdate_invalidOrMissingSha256_failsClosed() = runBlocking {
         val manager = AppUpdateManager(context).apply {
             testUpdateConfigFetcher = {
                 RemoteUpdatePayload(
                     versionCode = 6L,
                     versionName = "1.5",
-                    apkUrl = "https://github.com/example/duyuni/releases/download/v1.5/app-release.apk",
+                    apkUrl = "https://github.com/duyuni-app/duyuni/releases/download/v1.5/app-release.apk",
                     sha256 = "not-a-valid-sha256"
                 )
             }
@@ -418,5 +457,137 @@ class AppUpdateManagerTest {
         assertNotNull(err)
         assertTrue(err!!.message.contains("SocketTimeoutException"))
         assertTrue(err.message.contains("Read timed out"))
+    }
+
+    @Test
+    fun testDownloadUpdate_exceedingMaxApkSizeUpFrontOrWhileStreaming_failsAndDeletesTemp() = runBlocking {
+        val managerNoNetwork = AppUpdateManager(context)
+        managerNoNetwork.clearCachedUpdates()
+
+        val oversizedMetadataInfo = UpdateInfo(
+            tagName = "v1.6",
+            versionName = "1.6",
+            releaseTitle = "v1.6",
+            releaseNotes = "",
+            publishedAt = "",
+            asset = ReleaseAsset(
+                id = 7L,
+                name = "app-release.apk",
+                contentType = "application/vnd.android.package-archive",
+                sizeBytes = AppUpdateManager.MAX_APK_SIZE_BYTES + 1L,
+                downloadUrl = "https://github.com/duyuni-app/duyuni/releases/download/v1.6/app-release.apk",
+                sha256 = validSha256
+            ),
+            isUpdateAvailable = true,
+            currentVersion = "1.5",
+            sha256 = validSha256,
+            versionCode = 7
+        )
+
+        val metaResult = managerNoNetwork.downloadUpdate(oversizedMetadataInfo)
+        assertTrue(metaResult.isFailure)
+        assertTrue(metaResult.exceptionOrNull() is IOException)
+        assertTrue(managerNoNetwork.updateStatus.value is UpdateStatus.Error)
+
+        // Streaming overflow test (unknown Content-Length -1L, stream emits > 100 MB)
+        val chunk = ByteArray(64 * 1024)
+        var remaining = AppUpdateManager.MAX_APK_SIZE_BYTES + 65_536L
+        val streamingClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val oversizedBody = object : ResponseBody() {
+                    override fun contentType() = "application/vnd.android.package-archive".toMediaType()
+                    override fun contentLength() = -1L
+                    override fun source(): BufferedSource {
+                        return object : Source {
+                            override fun read(sink: Buffer, byteCount: Long): Long {
+                                if (remaining <= 0L) return -1L
+                                val toWrite = minOf(byteCount, chunk.size.toLong(), remaining).toInt()
+                                sink.write(chunk, 0, toWrite)
+                                remaining -= toWrite
+                                return toWrite.toLong()
+                            }
+
+                            override fun timeout(): Timeout = Timeout.NONE
+                            override fun close() {}
+                        }.buffer()
+                    }
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(oversizedBody)
+                    .build()
+            }
+            .build()
+
+        val streamManager = AppUpdateManager(context, streamingClient)
+        val streamInfo = oversizedMetadataInfo.copy(
+            asset = oversizedMetadataInfo.asset.copy(sizeBytes = 0L)
+        )
+        val streamResult = streamManager.downloadUpdate(streamInfo)
+        assertTrue(streamResult.isFailure)
+        assertTrue(streamResult.exceptionOrNull() is IOException)
+        assertTrue(streamManager.updateStatus.value is UpdateStatus.Error)
+
+        val updatesDir = File(context.cacheDir, AppUpdateManager.CACHE_DIR_NAME)
+        assertFalse(File(updatesDir, "app-release.apk").exists())
+        assertFalse(File(updatesDir, "app-release.apk.tmp").exists())
+    }
+
+    @Test
+    fun testDownloadUpdate_coroutineCancellationCancelsOkHttpCallAndRethrows() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val observedCallCancelled = CompletableDeferred<Boolean>()
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                started.complete(Unit)
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (!chain.call().isCanceled() && System.currentTimeMillis() < deadline) {
+                    Thread.sleep(10)
+                }
+                observedCallCancelled.complete(chain.call().isCanceled())
+                throw IOException("Canceled")
+            }
+            .build()
+
+        val manager = AppUpdateManager(context, mockClient)
+        manager.clearCachedUpdates()
+
+        val updateInfo = UpdateInfo(
+            tagName = "v1.6",
+            versionName = "1.6",
+            releaseTitle = "v1.6",
+            releaseNotes = "",
+            publishedAt = "",
+            asset = ReleaseAsset(
+                id = 7L,
+                name = "app-release.apk",
+                contentType = "application/vnd.android.package-archive",
+                sizeBytes = 1024L,
+                downloadUrl = "https://github.com/duyuni-app/duyuni/releases/download/v1.6/app-release.apk",
+                sha256 = validSha256
+            ),
+            isUpdateAvailable = true,
+            currentVersion = "1.5",
+            sha256 = validSha256,
+            versionCode = 7
+        )
+
+        val deferred = async {
+            manager.downloadUpdate(updateInfo)
+        }
+        started.await()
+        deferred.cancel()
+
+        val awaited = runCatching { deferred.await() }
+        assertTrue(deferred.isCancelled)
+        assertTrue(awaited.exceptionOrNull() is CancellationException)
+        assertTrue(observedCallCancelled.await())
+        assertFalse(manager.updateStatus.value is UpdateStatus.Error)
+
+        val updatesDir = File(context.cacheDir, AppUpdateManager.CACHE_DIR_NAME)
+        assertFalse(File(updatesDir, "app-release.apk.tmp").exists())
     }
 }

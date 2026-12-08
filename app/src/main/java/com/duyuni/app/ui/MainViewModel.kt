@@ -2,6 +2,9 @@ package com.duyuni.app.ui
 
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,6 +14,7 @@ import com.duyuni.app.data.AppLockStore
 import com.duyuni.app.data.AppUpdateManager
 import com.duyuni.app.data.AuthError
 import com.duyuni.app.data.AuthState
+import com.duyuni.app.data.SyncMessage
 import com.duyuni.app.data.SyncState
 import com.duyuni.app.data.SyncStatus
 import com.duyuni.app.data.UpdateInfo
@@ -25,6 +29,7 @@ import com.duyuni.app.model.TransactionType
 import com.duyuni.app.model.TransactionWithRepayments
 import com.duyuni.app.util.AuthErrorResolver
 import com.duyuni.app.util.Formatters
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -77,7 +82,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val showAppLockRecoveryDialog = MutableStateFlow(false)
     val showAppLockSetPinDialog = MutableStateFlow(false)
 
+    private var syncNowJob: Job? = null
+    private val connectivityManager: ConnectivityManager? =
+        application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private var hasRegisteredNetworkCallback = false
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            onConnectivityRestored()
+        }
+
+        override fun onCapabilitiesChanged(
+            network: Network,
+            networkCapabilities: NetworkCapabilities
+        ) {
+            val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val isValidated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            if (hasInternet && isValidated) {
+                onConnectivityRestored()
+            }
+        }
+    }
+
     init {
+        authManager.reconcileGhostSessionIfNeeded()
+        try {
+            connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+            hasRegisteredNetworkCallback = true
+        } catch (_: Exception) {}
         viewModelScope.launch {
             updateManager.updateStatus.collect { status ->
                 when (status) {
@@ -274,6 +306,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedPersonId = MutableStateFlow<String?>(null)
     val selectedPersonId: StateFlow<String?> = _selectedPersonId.asStateFlow()
 
+    private val _pendingNotificationTxId = MutableStateFlow<String?>(null)
+    val pendingNotificationTxId: StateFlow<String?> = _pendingNotificationTxId.asStateFlow()
+
+    fun openTransactionFromNotification(transactionId: String?) {
+        if (!transactionId.isNullOrBlank()) {
+            _pendingNotificationTxId.value = transactionId
+        }
+    }
+
+    suspend fun resolvePendingNotificationNavigation(transactionId: String, userId: String): Boolean {
+        val personId = repository.getPersonIdForTransaction(transactionId, userId)
+        _pendingNotificationTxId.value = null
+        if (personId != null) {
+            showSettingsDialog.value = false
+            showAuthDialog.value = false
+            showAddPersonDialog.value = false
+            showAddTransactionDialog.value = false
+            showRecordPaymentDialog.value = false
+            _selectedPersonId.value = personId
+            return true
+        }
+        return false
+    }
+
     val selectedPersonWithBalance: StateFlow<PersonWithBalance?> = combine(
         _rawPeopleWithBalances,
         _selectedPersonId
@@ -317,7 +373,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return false
     }
 
-    private val _snackbarEvent = MutableSharedFlow<String>()
+    private val _snackbarEvent = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvent: SharedFlow<String> = _snackbarEvent.asSharedFlow()
 
     fun setSearchQuery(query: String) {
@@ -602,6 +658,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    internal fun onConnectivityRestored() {
+        viewModelScope.launch {
+            val session = currentSession.value ?: return@launch
+            if (session.userId == "guest" || session.isLocalOnly || !session.isEmailVerified) {
+                return@launch
+            }
+            val currentSync = syncManager.syncState.value
+            if (currentSync.status == SyncStatus.SYNCING) {
+                return@launch
+            }
+            if (currentSync.message is SyncMessage.DeferredTimeout || currentSync.message is SyncMessage.Offline) {
+                syncNow()
+            }
+        }
+    }
+
     fun syncNow() {
         val session = currentSession.value ?: return
         if (session.userId == "guest" || session.isLocalOnly) {
@@ -610,13 +682,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        viewModelScope.launch {
+        if (syncNowJob?.isActive == true) return
+        syncNowJob = viewModelScope.launch {
             syncManager.syncUserData(session.userId)
             val state = syncManager.syncState.value
-            if (state.status == SyncStatus.SYNCED) {
-                _snackbarEvent.emit(curStrings().successSyncComplete)
-            } else if (state.status == SyncStatus.ERROR) {
-                _snackbarEvent.emit(String.format(curStrings().errorSyncFailed, state.resolveMessage(curStrings())))
+            when {
+                state.status == SyncStatus.SYNCED -> {
+                    _snackbarEvent.emit(curStrings().successSyncComplete)
+                }
+                state.message is SyncMessage.DeferredTimeout -> {
+                    _snackbarEvent.emit(curStrings().snackbarSyncDeferredRetry)
+                }
+                state.status == SyncStatus.ERROR -> {
+                    _snackbarEvent.emit(String.format(curStrings().errorSyncFailed, state.resolveMessage(curStrings())))
+                }
             }
         }
     }
@@ -927,14 +1006,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun signOut() {
+        val uid = currentSession.value?.userId
         if (com.duyuni.app.BuildConfig.DEBUG) {
             android.util.Log.d("UnifiedFlowLog", "[MainViewModel.signOut] called")
         }
         showSettingsDialog.value = false
         showAuthDialog.value = false
         _selectedPersonId.value = null
-        authManager.signOut()
+        _pendingNotificationTxId.value = null
         viewModelScope.launch {
+            if (!uid.isNullOrBlank()) {
+                repository.cancelAllRemindersForUser(uid)
+            }
+            authManager.signOut()
             _snackbarEvent.emit(curStrings().snackbarSignedOut)
         }
     }
@@ -996,5 +1080,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         appLockManager.unlock()
         _appLockEnabled.value = false
         refreshAppLockStatus()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        if (hasRegisteredNetworkCallback) {
+            try {
+                connectivityManager?.unregisterNetworkCallback(networkCallback)
+            } catch (_: Exception) {}
+            hasRegisteredNetworkCallback = false
+        }
     }
 }
