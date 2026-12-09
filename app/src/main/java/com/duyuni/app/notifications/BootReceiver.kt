@@ -44,7 +44,7 @@ class BootReceiver : BroadcastReceiver() {
 
         for (tx in transactions) {
             val personName = peopleById[tx.personId]?.fullName ?: continue
-            ReminderScheduler.scheduleReminder(context, tx, personName, skipIfPast = true)
+            ReminderScheduler.scheduleReminder(context, tx, personName, skipIfPast = false)
         }
     }
 

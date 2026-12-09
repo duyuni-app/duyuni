@@ -29,6 +29,7 @@ import androidx.room.withTransaction
 import com.duyuni.app.BuildConfig
 import com.duyuni.app.R
 import com.duyuni.app.notifications.ReminderScheduler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -256,6 +257,8 @@ class AuthManager(private val context: Context) {
                             cont.resume(Unit)
                         }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 reloadError = "${e.javaClass.simpleName}: ${e.message}"
                 if (BuildConfig.DEBUG) {
@@ -377,6 +380,8 @@ class AuthManager(private val context: Context) {
                     .addOnSuccessListener { cont.resume(Result.success(Unit)) }
                     .addOnFailureListener { cont.resume(Result.failure(it)) }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -681,6 +686,8 @@ class AuthManager(private val context: Context) {
                         cont.resume(Unit)
                     }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w("AuthManager", "Error updating Firebase user photo: ${e.message}")
         }
@@ -773,6 +780,8 @@ class AuthManager(private val context: Context) {
                     prefs.edit().putString("custom_display_name_$userId", simulatedRemoteName).apply()
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w("AuthManager", "Could not sync user profile to Firestore: ${e.message}")
         }
@@ -862,6 +871,8 @@ class AuthManager(private val context: Context) {
                     _authState.value = AuthState.NeedsEmailVerification(session)
                 }
             Result.success(session)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -887,7 +898,9 @@ class AuthManager(private val context: Context) {
                             .addOnSuccessListener { cont.resume(Unit) }
                             .addOnFailureListener { _ -> cont.resume(Unit) }
                     }
-                } catch (_: Exception) {}
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {}
 
                 val session = syncUserProfileWithFirestore(
                     userId = user.uid,
@@ -899,6 +912,8 @@ class AuthManager(private val context: Context) {
                 _currentSession.value = session
                 _authState.value = AuthState.NeedsEmailVerification(session)
             Result.success(session)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -940,6 +955,8 @@ class AuthManager(private val context: Context) {
                     } else {
                         Result.success(false)
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Result.failure(e)
                 }
@@ -971,6 +988,8 @@ class AuthManager(private val context: Context) {
                     .addOnSuccessListener { cont.resume(Result.success(Unit)) }
                     .addOnFailureListener { e -> cont.resume(Result.failure(e)) }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1125,6 +1144,9 @@ class AuthManager(private val context: Context) {
                         .addOnSuccessListener { cont.resume(it) }
                         .addOnFailureListener { cont.resumeWithException(it) }
                 }
+            } catch (e: CancellationException) {
+                isPendingNewGoogleUserConfirmation = false
+                throw e
             } catch (e: Exception) {
                 isPendingNewGoogleUserConfirmation = false
                 return Result.failure(e)
@@ -1144,6 +1166,8 @@ class AuthManager(private val context: Context) {
                     val delRes = deleteNewlyCreatedFirebaseUser(user)
                     try {
                         auth.signOut()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {}
                     clearSession()
                     _currentSession.value = null
@@ -1182,6 +1206,9 @@ class AuthManager(private val context: Context) {
             checkGoogleProviderSyncStatus()
             Log.i("AuthManager", "Google sign-in successful for user: ${maskEmail(user.email)} (isNewUser=$isNewUser)")
             Result.success(session)
+        } catch (e: CancellationException) {
+            isPendingNewGoogleUserConfirmation = false
+            throw e
         } catch (e: GetCredentialCancellationException) {
             isPendingNewGoogleUserConfirmation = false
             Result.failure(e)
@@ -1233,6 +1260,8 @@ class AuthManager(private val context: Context) {
             } else if (BuildConfig.DEBUG) {
                 testRemoteDisplayNamesForTesting?.set(updated.userId, trimmed)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w("AuthManager", "Could not sync display name to Firestore: ${e.message}")
         }
@@ -1370,6 +1399,8 @@ class AuthManager(private val context: Context) {
             } else {
                 Result.failure(AuthException(AuthError.GOOGLE_REAUTH_FAILED))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1403,7 +1434,7 @@ class AuthManager(private val context: Context) {
         val ops = if (BuildConfig.DEBUG) testFirebaseOps else null
         if (ops != null) {
             if (forceReload) {
-                try { ops.reloadUser() } catch (_: Exception) {}
+                try { ops.reloadUser() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
             }
             val canonical = ops.getCurrentEmail()?.trim()
             if (!canonical.isNullOrBlank()) {
@@ -1429,6 +1460,8 @@ class AuthManager(private val context: Context) {
                             .addOnSuccessListener { cont.resume(Unit) }
                             .addOnFailureListener { cont.resume(Unit) }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {}
             }
             val refreshed = auth.currentUser ?: user
@@ -1458,6 +1491,8 @@ class AuthManager(private val context: Context) {
                     .addOnSuccessListener { cont.resume(Unit) }
                     .addOnFailureListener { cont.resume(Unit) }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {}
         return auth.currentUser
     }
@@ -1659,6 +1694,8 @@ class AuthManager(private val context: Context) {
                         cont.resumeWithException(it)
                     }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             verifyException = e
         }
@@ -1778,6 +1815,8 @@ class AuthManager(private val context: Context) {
                         .addOnSuccessListener { cont.resume(Result.success(Unit)) }
                         .addOnFailureListener { cont.resume(Result.failure(it)) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -2074,6 +2113,8 @@ class AuthManager(private val context: Context) {
         }
         return try {
             doCompleteUnifiedGoogleReplacement(activityContext)
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             Log.e("AuthManager", "Unexpected exception in completeUnifiedGoogleReplacement: ${t.message}", t)
             Result.failure(t)
@@ -2110,6 +2151,8 @@ class AuthManager(private val context: Context) {
                     initialUser.reload()
                         .addOnCompleteListener { cont.resume(Unit) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w("AuthManager", "Reload before replacement: ${e.message}")
             }
@@ -2204,6 +2247,8 @@ class AuthManager(private val context: Context) {
                     photoUri = googleIdTokenCredential.profilePictureUri?.toString()
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: androidx.credentials.exceptions.GetCredentialCancellationException) {
             return Result.failure(AuthException(AuthError.GOOGLE_PICKER_CANCELLED, cause = e))
         } catch (e: Throwable) {
@@ -2307,6 +2352,8 @@ class AuthManager(private val context: Context) {
                         ?.addOnCompleteListener { cont.resume(Unit) }
                         ?: cont.resume(Unit)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w("AuthManager", "Reload after linking warning: ${e.message}")
             }
@@ -2488,6 +2535,8 @@ class AuthManager(private val context: Context) {
 
             val getCredResponse = try {
                 credentialManager.getCredential(activityContext, request)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: androidx.credentials.exceptions.GetCredentialCancellationException) {
                 return Result.failure(AuthException(AuthError.GOOGLE_PICKER_CANCELLED, cause = e))
             } catch (e: Throwable) {
@@ -2724,6 +2773,8 @@ class AuthManager(private val context: Context) {
             // 4. Delete local Room database data ONLY after remote Auth deletion succeeds
             try {
                 onCleanLocalData(uid)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("AuthManager", "Error cleaning local data", e)
                 return Result.failure(e)
@@ -2760,6 +2811,8 @@ class AuthManager(private val context: Context) {
             }
             try {
                 onCleanLocalData(uid)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 return Result.failure(e)
             }
@@ -2849,6 +2902,8 @@ class AuthManager(private val context: Context) {
         // 4. Delete local Room database data ONLY after Auth deletion succeeds
         try {
             onCleanLocalData(uid)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("AuthManager", "Error cleaning local data", e)
             return Result.failure(e)
@@ -2904,6 +2959,8 @@ class AuthManager(private val context: Context) {
         return try {
             val db = FirebaseFirestore.getInstance()
             deleteFirestoreUserDataWithDb(userId, db)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("AuthManager", "Firestore deletion failed for user ${maskUid(userId)}", e)
             Result.failure(e)
@@ -2972,6 +3029,8 @@ class AuthManager(private val context: Context) {
             }
 
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("AuthManager", "Failed to delete Firestore data for user ${maskUid(userId)}", e)
             Result.failure(e)
@@ -2981,6 +3040,8 @@ class AuthManager(private val context: Context) {
     private suspend fun recoverLocalSyncStateAfterPartialDeletion(uid: String) {
         try {
             FirestoreSyncManager.resetSyncCursor(context, uid)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("AuthManager", "Failed resetting sync cursor after partial deletion: ${e.message}", e)
         }
@@ -2993,6 +3054,8 @@ class AuthManager(private val context: Context) {
                     db.repaymentDao().markAllRepaymentsDirtyForUser(uid)
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("AuthManager", "Failed marking local data dirty after partial deletion: ${e.message}", e)
         }

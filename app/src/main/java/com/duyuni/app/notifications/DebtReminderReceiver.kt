@@ -56,8 +56,9 @@ class DebtReminderReceiver : BroadcastReceiver() {
             !activeUserId.isNullOrBlank() &&
             tx.userId == activeUserId
 
+        val notificationId = ReminderScheduler.getRequestCode(context, transactionId)
         if (tx == null || !isValid) {
-            notificationManager.cancel(transactionId.hashCode())
+            notificationManager.cancel(notificationId)
             ReminderScheduler.cancelReminder(context, transactionId)
             return false
         }
@@ -82,7 +83,7 @@ class DebtReminderReceiver : BroadcastReceiver() {
 
         val pendingIntent = PendingIntent.getActivity(
             context,
-            transactionId.hashCode(),
+            notificationId,
             openAppIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -110,7 +111,7 @@ class DebtReminderReceiver : BroadcastReceiver() {
             .setContentIntent(pendingIntent)
             .build()
 
-        notificationManager.notify(transactionId.hashCode(), notification)
+        notificationManager.notify(notificationId, notification)
         return true
     }
 

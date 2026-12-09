@@ -14,9 +14,11 @@ import android.app.NotificationManager
 import android.content.Intent
 import com.duyuni.app.notifications.BootReceiver
 import com.duyuni.app.notifications.DebtReminderReceiver
+import com.duyuni.app.notifications.ReminderScheduler
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -25,6 +27,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -129,12 +135,19 @@ class BootReceiverTest {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val shadowAlarmManager = shadowOf(alarmManager)
 
+        val beforeBoot = System.currentTimeMillis()
         receiver.reschedulePendingReminders(context = context, db = db, userId = userId)
+        val afterBoot = System.currentTimeMillis()
 
-        // Past reminder tx_past_reminder MUST be skipped on boot (no spam on every reboot)
-        assertEquals(1, shadowAlarmManager.scheduledAlarms.size)
-        val expectedFutureTrigger = validTx.dueDate!! - TimeUnit.DAYS.toMillis(validTx.reminderDaysBefore!!.toLong())
-        assertEquals(expectedFutureTrigger, shadowAlarmManager.scheduledAlarms.single().triggerAtTime)
+        // Both valid future reminder AND missed past reminder MUST be scheduled on boot (missed fires at now + 5000ms)
+        assertEquals(2, shadowAlarmManager.scheduledAlarms.size)
+        val expectedFutureTrigger = ReminderScheduler.computeReminderTimeMillis(
+            validTx.dueDate!!,
+            validTx.reminderDaysBefore!!
+        )
+        val triggers = shadowAlarmManager.scheduledAlarms.map { it.triggerAtTime }
+        assertTrue(triggers.contains(expectedFutureTrigger))
+        assertTrue(triggers.any { it in (beforeBoot + 5000L)..(afterBoot + 5000L) })
     }
 
     @Test
@@ -172,6 +185,33 @@ class BootReceiverTest {
         val afterCall = System.currentTimeMillis()
         assertEquals(1, shadowAlarmManager.scheduledAlarms.size)
         assertTrue(shadowAlarmManager.scheduledAlarms.single().triggerAtTime in (beforeCall + 5000L)..(afterCall + 5000L))
+
+        // Post a notification for this transaction, then run scheduleReminder(..., skipIfPast = true):
+        // It must cancel ONLY the alarm, leaving the active notification intact for the user.
+        val notificationManager =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val dummyNotification = Notification.Builder(context, DebtReminderReceiver.CHANNEL_ID)
+            .setContentTitle("Reminder")
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .build()
+        notificationManager.notify(
+            ReminderScheduler.getRequestCode(context, pastTx.id),
+            dummyNotification
+        )
+        assertEquals(1, shadowOf(notificationManager).allNotifications.size)
+
+        com.duyuni.app.notifications.ReminderScheduler.scheduleReminder(
+            context = context,
+            transaction = pastTx,
+            personName = "Karim",
+            skipIfPast = true
+        )
+        assertEquals(0, shadowAlarmManager.scheduledAlarms.size)
+        assertEquals(1, shadowOf(notificationManager).allNotifications.size)
+
+        // Explicit cancelReminder (e.g., on delete/paid) removes BOTH alarm and notification.
+        com.duyuni.app.notifications.ReminderScheduler.cancelReminder(context, pastTx.id)
+        assertEquals(0, shadowOf(notificationManager).allNotifications.size)
     }
 
     @Test
@@ -324,5 +364,71 @@ class BootReceiverTest {
         assertEquals("tx_nav_1", MainActivity.extractNotificationTxId(validIntent))
         assertEquals(null, MainActivity.extractNotificationTxId(Intent()))
         assertEquals(null, MainActivity.extractNotificationTxId(null))
+    }
+
+    @Test
+    fun computeReminderTimeMillis_acrossDstTransitions_preservesWallClockTime() {
+        val parisZone = ZoneId.of("Europe/Paris")
+
+        // Spring-forward (2026-03-29): due 2026-03-30 14:30, 2 days before -> 2026-03-28 14:30
+        val afterSpringDue = ZonedDateTime.of(2026, 3, 30, 14, 30, 0, 0, parisZone)
+            .toInstant().toEpochMilli()
+        val springReminderMillis = ReminderScheduler.computeReminderTimeMillis(
+            dueDateMillis = afterSpringDue,
+            daysBefore = 2,
+            zoneId = parisZone
+        )
+        val springReminderZoned = java.time.Instant.ofEpochMilli(springReminderMillis).atZone(parisZone)
+        assertEquals(LocalDate.of(2026, 3, 28), springReminderZoned.toLocalDate())
+        assertEquals(LocalTime.of(14, 30), springReminderZoned.toLocalTime())
+
+        // Fall-back (2026-10-25): due 2026-10-26 09:15, 2 days before -> 2026-10-24 09:15
+        val afterFallBackDue = ZonedDateTime.of(2026, 10, 26, 9, 15, 0, 0, parisZone)
+            .toInstant().toEpochMilli()
+        val fallBackReminderMillis = ReminderScheduler.computeReminderTimeMillis(
+            dueDateMillis = afterFallBackDue,
+            daysBefore = 2,
+            zoneId = parisZone
+        )
+        val fallBackReminderZoned = java.time.Instant.ofEpochMilli(fallBackReminderMillis).atZone(parisZone)
+        assertEquals(LocalDate.of(2026, 10, 24), fallBackReminderZoned.toLocalDate())
+        assertEquals(LocalTime.of(9, 15), fallBackReminderZoned.toLocalTime())
+    }
+
+    @Test
+    fun reminderScheduler_hashCollisionIds_doNotCollideInPendingIntentOrCancel() {
+        val idA = "Aa"
+        val idB = "BB"
+        assertEquals(idA.hashCode(), idB.hashCode())
+
+        val futureDue = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(5)
+        val txA = DebtTransaction(
+            id = idA,
+            userId = "u_coll",
+            personId = "p1",
+            type = TransactionType.LENT,
+            amount = 1000.0,
+            dueDate = futureDue,
+            reminderDaysBefore = 1,
+            status = DebtStatus.ACTIVE
+        )
+        val txB = txA.copy(id = idB, amount = 2000.0)
+
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val shadowAlarmManager = shadowOf(alarmManager)
+
+        ReminderScheduler.scheduleReminder(context, txA, "Person A")
+        ReminderScheduler.scheduleReminder(context, txB, "Person B")
+
+        assertNotEquals(
+            ReminderScheduler.getRequestCode(context, idA),
+            ReminderScheduler.getRequestCode(context, idB)
+        )
+        assertEquals(2, shadowAlarmManager.scheduledAlarms.size)
+
+        ReminderScheduler.cancelReminder(context, idA)
+        assertEquals(1, shadowAlarmManager.scheduledAlarms.size)
+        val remainingAlarmIntent = shadowOf(shadowAlarmManager.scheduledAlarms.single().operation).savedIntent
+        assertEquals(idB, remainingAlarmIntent.getStringExtra(DebtReminderReceiver.EXTRA_TX_ID))
     }
 }

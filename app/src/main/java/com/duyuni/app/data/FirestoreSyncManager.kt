@@ -3,6 +3,7 @@ package com.duyuni.app.data
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.SystemClock
 import android.util.Log
 import androidx.room.withTransaction
 import com.duyuni.app.model.DebtStatus
@@ -21,6 +22,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -79,8 +81,14 @@ internal data class RemoteFetchResult<T>(
     val maxServerUpdatedAtMs: Long = 0L
 )
 
+internal data class ClockProbeResult(
+    val serverTimeMs: Long,
+    val roundTripMs: Long,
+    val localTimeMs: Long
+)
+
 internal interface SyncTransport {
-    suspend fun fetchServerTimeMillis(userId: String): Long? = null
+    suspend fun probeServerTime(userId: String): ClockProbeResult? = null
     suspend fun fetchRemotePeople(userId: String, sinceServerTimeMs: Long = 0L): RemoteFetchResult<Person>
     suspend fun fetchRemoteTransactions(userId: String, sinceServerTimeMs: Long = 0L): RemoteFetchResult<DebtTransaction>
     suspend fun fetchRemoteRepayments(userId: String, sinceServerTimeMs: Long = 0L): RemoteFetchResult<Repayment>
@@ -106,6 +114,8 @@ class FirestoreSyncManager(
 
     internal var testTransport: SyncTransport? = null
     internal var fetchTimeoutMs: Long = FETCH_TIMEOUT_MS
+    internal var lastReconcileWasFullForTesting: Boolean = false
+    internal var lastReconciledTxCountForTesting: Int = 0
 
     init {
         try {
@@ -138,23 +148,107 @@ class FirestoreSyncManager(
         syncPrefs.edit().putBoolean(initialDirtyBackfillKey(userId), true).apply()
     }
 
+    private fun isLoginOrUserSwitch(userId: String): Boolean =
+        syncPrefs.getString(ACTIVE_SYNC_USER_KEY, null) != userId
+
+    private fun markUserReconciled(userId: String) {
+        syncPrefs.edit().putString(ACTIVE_SYNC_USER_KEY, userId).apply()
+    }
+
     private fun lastSyncKey(userId: String): String = "lastSyncServerTime_$userId"
 
     private fun initialDirtyBackfillKey(userId: String): String = "initialDirtyBackfillDone_$userId"
 
     companion object {
         private const val PREFS_NAME = "sync_cursor_prefs"
+        private const val ACTIVE_SYNC_USER_KEY = "activeSyncUserId"
         private const val PUSH_BATCH_SIZE = 150
         private const val BATCH_PUSH_TIMEOUT_MS = 60_000L
         private const val FETCH_TIMEOUT_MS = 30_000L
+        private const val MAX_REMOTE_AMOUNT = 1e12
+
+        internal fun parseRemoteTransactionData(
+            docId: String,
+            fallbackUserId: String,
+            currentServerTimeMs: Long,
+            id: String?,
+            userId: String?,
+            personId: String?,
+            typeStr: String?,
+            amount: Double?,
+            currencyCode: String?,
+            transactionDate: Long?,
+            dueDate: Long?,
+            note: String?,
+            statusStr: String?,
+            reminderDaysBefore: Long?,
+            createdAt: Long?,
+            updatedAt: Long?,
+            remoteServerUpdatedAtMs: Long?,
+            isDeleted: Boolean?
+        ): DebtTransaction? {
+            val resolvedAmount = amount ?: Double.NaN
+            if (!resolvedAmount.isFinite() || resolvedAmount <= 0.0 || resolvedAmount > MAX_REMOTE_AMOUNT) {
+                Log.w(
+                    "FirestoreSyncManager",
+                    "Skipping invalid remote transaction $docId with amount=$amount"
+                )
+                return null
+            }
+            val resolvedType = typeStr?.let { raw ->
+                runCatching { enumValueOf<TransactionType>(raw) }.getOrElse {
+                    Log.w(
+                        "FirestoreSyncManager",
+                        "Unknown TransactionType '$raw' for remote tx $docId; defaulting to LENT"
+                    )
+                    TransactionType.LENT
+                }
+            } ?: TransactionType.LENT
+            val resolvedStatus = statusStr?.let { raw ->
+                runCatching { enumValueOf<DebtStatus>(raw) }.getOrElse {
+                    Log.w(
+                        "FirestoreSyncManager",
+                        "Unknown DebtStatus '$raw' for remote tx $docId; defaulting to ACTIVE"
+                    )
+                    DebtStatus.ACTIVE
+                }
+            } ?: DebtStatus.ACTIVE
+            val resolvedCreatedAt = createdAt ?: currentServerTimeMs
+            val rawUpdatedAt = updatedAt ?: createdAt ?: 0L
+            val sanitizedUpdatedAt = TrustedClock.sanitizeRemoteTimestamp(
+                remoteUpdatedAt = rawUpdatedAt,
+                currentServerTimeMs = currentServerTimeMs,
+                remoteServerUpdatedAtMs = remoteServerUpdatedAtMs
+            )
+            return DebtTransaction(
+                id = id ?: docId,
+                userId = userId ?: fallbackUserId,
+                personId = personId ?: "",
+                type = resolvedType,
+                amount = resolvedAmount,
+                currencyCode = currencyCode ?: "DZD",
+                transactionDate = transactionDate ?: currentServerTimeMs,
+                dueDate = dueDate,
+                note = note ?: "",
+                status = resolvedStatus,
+                reminderDaysBefore = reminderDaysBefore?.toInt(),
+                createdAt = resolvedCreatedAt,
+                updatedAt = sanitizedUpdatedAt,
+                isDeleted = isDeleted ?: false,
+                isDirty = false
+            )
+        }
 
         fun resetSyncCursor(context: Context, userId: String) {
-            context.applicationContext
+            val prefs = context.applicationContext
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
+            val editor = prefs.edit()
                 .remove("lastSyncServerTime_$userId")
                 .remove("initialDirtyBackfillDone_$userId")
-                .commit()
+            if (prefs.getString(ACTIVE_SYNC_USER_KEY, null) == userId) {
+                editor.remove(ACTIVE_SYNC_USER_KEY)
+            }
+            editor.commit()
         }
     }
 
@@ -188,7 +282,26 @@ class FirestoreSyncManager(
     }
 
     private fun createFirestoreTransport(db: FirebaseFirestore): SyncTransport = object : SyncTransport {
-        override suspend fun fetchServerTimeMillis(userId: String): Long? = null
+        override suspend fun probeServerTime(userId: String): ClockProbeResult? {
+            val clockDocRef = db.collection("users")
+                .document(userId)
+                .collection("meta")
+                .document("clock")
+            val startWallMs = TrustedClock.systemTimeProvider()
+            val startMonoMs = SystemClock.elapsedRealtime()
+            awaitTask(clockDocRef.set(mapOf("timestamp" to FieldValue.serverTimestamp())))
+            val snapshot = awaitTask(clockDocRef.get(Source.SERVER))
+            val endMonoMs = SystemClock.elapsedRealtime()
+            val endWallMs = TrustedClock.systemTimeProvider()
+            val serverTimeMs = snapshot.getTimestamp("timestamp")?.toDate()?.time ?: return null
+            val roundTripMs = (endMonoMs - startMonoMs).coerceAtLeast(0L)
+            val localTimeMs = startWallMs + ((endWallMs - startWallMs).coerceAtLeast(0L) / 2L)
+            return ClockProbeResult(
+                serverTimeMs = serverTimeMs,
+                roundTripMs = roundTripMs,
+                localTimeMs = localTimeMs
+            )
+        }
 
         override suspend fun fetchRemotePeople(
             userId: String,
@@ -265,33 +378,29 @@ class FirestoreSyncManager(
             var maxServerUpdatedAt = 0L
             val items = querySnapshot.documents.mapNotNull { doc ->
                 try {
-                    val createdAt = doc.getLong("createdAt") ?: currentServerTime
-                    val rawUpdatedAt = doc.getLong("updatedAt") ?: doc.getLong("createdAt") ?: 0L
                     val remoteServerUpdatedAt = doc.getTimestamp("serverUpdatedAt")?.toDate()?.time
                     if (remoteServerUpdatedAt != null && remoteServerUpdatedAt > maxServerUpdatedAt) {
                         maxServerUpdatedAt = remoteServerUpdatedAt
                     }
-                    val sanitizedUpdatedAt = TrustedClock.sanitizeRemoteTimestamp(
-                        remoteUpdatedAt = rawUpdatedAt,
+                    parseRemoteTransactionData(
+                        docId = doc.id,
+                        fallbackUserId = userId,
                         currentServerTimeMs = currentServerTime,
-                        remoteServerUpdatedAtMs = remoteServerUpdatedAt
-                    )
-                    DebtTransaction(
-                        id = doc.getString("id") ?: doc.id,
-                        userId = doc.getString("userId") ?: userId,
-                        personId = doc.getString("personId") ?: "",
-                        type = TransactionType.valueOf(doc.getString("type") ?: "LENT"),
-                        amount = doc.getDouble("amount") ?: 0.0,
-                        currencyCode = doc.getString("currencyCode") ?: "DZD",
-                        transactionDate = doc.getLong("transactionDate") ?: currentServerTime,
+                        id = doc.getString("id"),
+                        userId = doc.getString("userId"),
+                        personId = doc.getString("personId"),
+                        typeStr = doc.getString("type"),
+                        amount = doc.getDouble("amount"),
+                        currencyCode = doc.getString("currencyCode"),
+                        transactionDate = doc.getLong("transactionDate"),
                         dueDate = doc.getLong("dueDate"),
-                        note = doc.getString("note") ?: "",
-                        status = DebtStatus.valueOf(doc.getString("status") ?: "ACTIVE"),
-                        reminderDaysBefore = doc.getLong("reminderDaysBefore")?.toInt(),
-                        createdAt = createdAt,
-                        updatedAt = sanitizedUpdatedAt,
-                        isDeleted = doc.getBoolean("isDeleted") ?: false,
-                        isDirty = false
+                        note = doc.getString("note"),
+                        statusStr = doc.getString("status"),
+                        reminderDaysBefore = doc.getLong("reminderDaysBefore"),
+                        createdAt = doc.getLong("createdAt"),
+                        updatedAt = doc.getLong("updatedAt"),
+                        remoteServerUpdatedAtMs = remoteServerUpdatedAt,
+                        isDeleted = doc.getBoolean("isDeleted")
                     )
                 } catch (_: Exception) {
                     null
@@ -471,7 +580,40 @@ class FirestoreSyncManager(
                 val txDao = appDb.transactionDao()
                 val repaymentDao = appDb.repaymentDao()
 
-                // 1. INCREMENTAL PULL USING LAST SYNC SERVER CURSOR (30s FETCH TIMEOUT)
+                // 1. TRUE SERVER-TIME PROBE (NEVER DERIVE CLOCK OFFSET FROM PULLED DOCUMENTS)
+                var probedServerTimeMs: Long? = null
+                try {
+                    val probe = withTimeoutOrNull(TrustedClock.MAX_CALIBRATION_RTT_MS) {
+                        transport.probeServerTime(userId)
+                    }
+                    if (probe != null) {
+                        if (probe.roundTripMs > TrustedClock.MAX_CALIBRATION_RTT_MS) {
+                            Log.w(
+                                "FirestoreSyncManager",
+                                "Clock probe RTT (${probe.roundTripMs}ms) > ${TrustedClock.MAX_CALIBRATION_RTT_MS}ms; keeping previous offset."
+                            )
+                        } else {
+                            TrustedClock.updateFromServerTime(
+                                context = context,
+                                serverTimeMs = probe.serverTimeMs,
+                                localTimeMs = probe.localTimeMs,
+                                roundTripMs = probe.roundTripMs
+                            )
+                            probedServerTimeMs = probe.serverTimeMs
+                        }
+                    } else {
+                        Log.w(
+                            "FirestoreSyncManager",
+                            "Clock probe unavailable or timed out after ${TrustedClock.MAX_CALIBRATION_RTT_MS}ms; keeping previous offset."
+                        )
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("FirestoreSyncManager", "Clock probe failed; keeping previous offset: ${e.message}")
+                }
+
+                // 2. INCREMENTAL PULL USING LAST SYNC SERVER CURSOR (30s FETCH TIMEOUT)
                 val lastSyncServerTime = getLastSyncServerTime(userId)
                 val remotePeopleRes = withTimeoutOrNull(fetchTimeoutMs) {
                     transport.fetchRemotePeople(userId, lastSyncServerTime)
@@ -483,24 +625,11 @@ class FirestoreSyncManager(
                     transport.fetchRemoteRepayments(userId, lastSyncServerTime)
                 } ?: throw TimeoutException("Timed out fetching repayments after ${fetchTimeoutMs}ms")
 
-                // 2. NON-BLOCKING CLOCK CALIBRATION FROM PULLED serverUpdatedAt TIMESTAMPS
                 val maxReturnedServerTime = maxOf(
                     remotePeopleRes.maxServerUpdatedAtMs,
                     remoteTxsRes.maxServerUpdatedAtMs,
                     remoteRepaymentsRes.maxServerUpdatedAtMs
                 )
-                val calibratedServerTime = if (maxReturnedServerTime > 0L) {
-                    maxReturnedServerTime
-                } else {
-                    transport.fetchServerTimeMillis(userId)
-                }
-                if (calibratedServerTime != null && calibratedServerTime > 0L) {
-                    TrustedClock.updateFromServerTime(
-                        context,
-                        calibratedServerTime,
-                        TrustedClock.systemTimeProvider()
-                    )
-                }
                 val currentServerTime = TrustedClock.now(context)
 
                 val remotePeople = remotePeopleRes.items.map { remote ->
@@ -569,6 +698,7 @@ class FirestoreSyncManager(
                 }
 
                 // 5. APPLY REMOTE WINNERS & FIRST-SYNC DIRTY BACKFILL ATOMICALLY
+                val recomputedTxIds = mutableListOf<String>()
                 if (peopleToSaveLocally.isNotEmpty() || txsToSaveLocally.isNotEmpty() || repaymentsToSaveLocally.isNotEmpty() ||
                     missingPersonIds.isNotEmpty() || missingTxIds.isNotEmpty() || missingRepaymentIds.isNotEmpty()
                 ) {
@@ -591,15 +721,67 @@ class FirestoreSyncManager(
                         for (chunk in missingRepaymentIds.chunked(PUSH_BATCH_SIZE)) {
                             repaymentDao.markRepaymentsDirty(chunk)
                         }
+
+                        val affectedTxIds = (
+                            txsToSaveLocally.filter { !it.isDeleted }.map { it.id } +
+                                repaymentsToSaveLocally.map { it.transactionId }
+                            ).distinct()
+                        if (affectedTxIds.isNotEmpty()) {
+                            val recomputeNow = TrustedClock.now(context)
+                            for (idChunk in affectedTxIds.chunked(PUSH_BATCH_SIZE)) {
+                                val affectedTxs = txDao.getTransactionsByIdsDirect(userId, idChunk)
+                                if (affectedTxs.isEmpty()) continue
+                                val repaymentsByTx = repaymentDao
+                                    .getRepaymentsForTransactionsDirect(userId, affectedTxs.map { it.id })
+                                    .groupBy { it.transactionId }
+                                for (tx in affectedTxs) {
+                                    val totalRepaid = (repaymentsByTx[tx.id] ?: emptyList()).sumOf { it.amount }
+                                    val remaining = maxOf(0.0, tx.amount - totalRepaid)
+                                    val recomputedStatus = when {
+                                        remaining <= DebtRepository.MONEY_EPSILON -> DebtStatus.PAID
+                                        totalRepaid > 0.0 -> DebtStatus.PARTIALLY_PAID
+                                        else -> DebtStatus.ACTIVE
+                                    }
+                                    if (recomputedStatus != tx.status) {
+                                        txDao.updateTransaction(
+                                            tx.copy(
+                                                status = recomputedStatus,
+                                                updatedAt = maxOf(tx.updatedAt + 1L, recomputeNow),
+                                                isDirty = true
+                                            )
+                                        )
+                                        recomputedTxIds.add(tx.id)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                // Reconcile local reminder alarms with merged database state (cancel deleted/paid, reschedule active future)
-                reconcileRemindersAfterSync(userId)
 
                 // 6. RESILIENT BATCH PUSH (CHUNKS OF <= 150); ABORT PUSH PHASE IMMEDIATELY ON TIMEOUT
                 val dirtyPeople = personDao.getDirtyPeople(userId)
                 val dirtyTxs = txDao.getDirtyTransactions(userId)
                 val dirtyRepayments = repaymentDao.getDirtyRepayments(userId)
+
+                // Reconcile local reminder alarms only for changed IDs (or full reconcile on user login/switch)
+                val deletedPersonIds = peopleToSaveLocally.filter { it.isDeleted }.mapTo(HashSet()) { it.id }
+                val deletedPersonTxIds = if (deletedPersonIds.isEmpty()) {
+                    emptyList()
+                } else {
+                    localTxsMap.values.filter { it.personId in deletedPersonIds }.map { it.id }
+                }
+                val changedTxIds = (
+                    txsToSaveLocally.map { it.id } +
+                        recomputedTxIds +
+                        deletedPersonTxIds +
+                        dirtyTxs.map { it.id }
+                    ).distinct()
+                reconcileRemindersAfterSync(
+                    userId = userId,
+                    changedTxIds = changedTxIds,
+                    fullReconcile = isLoginOrUserSwitch(userId)
+                )
+                markUserReconciled(userId)
 
                 var pushTimedOut = false
                 try {
@@ -646,6 +828,8 @@ class FirestoreSyncManager(
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: FirebaseFirestoreException) {
                     Log.e("FirestoreSyncManager", "Push failed with Firestore code=${e.code}: ${e.message}", e)
                     throw e
@@ -671,7 +855,7 @@ class FirestoreSyncManager(
                 val nextSyncCursor = when {
                     maxReturnedServerTime > 0L -> maxReturnedServerTime
                     remotePeople.isEmpty() && remoteTxs.isEmpty() && remoteRepayments.isEmpty() &&
-                        calibratedServerTime != null && calibratedServerTime > 0L -> calibratedServerTime
+                        probedServerTimeMs != null && probedServerTimeMs > 0L -> probedServerTimeMs
                     else -> 0L
                 }
                 if (nextSyncCursor > lastSyncServerTime) {
@@ -683,6 +867,8 @@ class FirestoreSyncManager(
                     lastSyncTime = TrustedClock.now(context),
                     message = SyncMessage.Synced
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: FirebaseFirestoreException) {
                 Log.e("FirestoreSyncManager", "Sync failed (code=${e.code}): ${e.message}", e)
                 _syncState.value = SyncState(
@@ -706,35 +892,69 @@ class FirestoreSyncManager(
         }
     }
 
-    private suspend fun reconcileRemindersAfterSync(userId: String) {
+    private suspend fun reconcileRemindersAfterSync(
+        userId: String,
+        changedTxIds: List<String>,
+        fullReconcile: Boolean
+    ) {
         try {
+            lastReconcileWasFullForTesting = fullReconcile
+            lastReconciledTxCountForTesting = 0
+
             val personDao = appDb.personDao()
             val txDao = appDb.transactionDao()
-            val allTxs = txDao.getAllTransactionsListDirect(userId)
-            if (allTxs.isEmpty()) return
-            val allPeopleById = personDao.getAllPeopleListDirect(userId).associateBy { it.id }
 
-            for (tx in allTxs) {
-                val person = allPeopleById[tx.personId]
-                val shouldCancel = tx.isDeleted ||
-                    tx.status == DebtStatus.PAID ||
-                    tx.dueDate == null ||
-                    tx.reminderDaysBefore == null ||
-                    person == null ||
-                    person.isDeleted
-                if (shouldCancel) {
-                    ReminderScheduler.cancelReminder(context, tx.id)
-                } else {
-                    ReminderScheduler.scheduleReminder(
-                        context = context,
-                        transaction = tx,
-                        personName = person!!.fullName,
-                        skipIfPast = true
-                    )
+            if (fullReconcile) {
+                val allTxs = txDao.getAllTransactionsListDirect(userId)
+                if (allTxs.isEmpty()) return
+                val peopleMap = personDao.getAllPeopleListDirect(userId).associateBy { it.id }
+                lastReconciledTxCountForTesting = allTxs.size
+                reconcileTransactionReminders(allTxs, peopleMap)
+            } else {
+                if (changedTxIds.isEmpty()) return
+                var processedCount = 0
+                for (idChunk in changedTxIds.chunked(PUSH_BATCH_SIZE)) {
+                    val targetTxs = txDao.getTransactionsByIdsIncludingDeletedDirect(userId, idChunk)
+                    if (targetTxs.isEmpty()) continue
+                    val peopleIds = targetTxs.map { it.personId }.distinct()
+                    val peopleMap = personDao
+                        .getPeopleByIdsIncludingDeletedDirect(userId, peopleIds)
+                        .associateBy { it.id }
+                    processedCount += targetTxs.size
+                    reconcileTransactionReminders(targetTxs, peopleMap)
                 }
+                lastReconciledTxCountForTesting = processedCount
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w("FirestoreSyncManager", "Error reconciling reminders after sync: ${e.message}")
+        }
+    }
+
+    private fun reconcileTransactionReminders(
+        transactions: List<DebtTransaction>,
+        peopleMap: Map<String, Person>
+    ) {
+        for (tx in transactions) {
+            if (tx.isDeleted || tx.status == DebtStatus.PAID || tx.dueDate == null || tx.reminderDaysBefore == null) {
+                ReminderScheduler.cancelReminder(context, tx.id)
+                continue
+            }
+            val person = peopleMap[tx.personId] ?: run {
+                ReminderScheduler.cancelReminder(context, tx.id)
+                continue
+            }
+            if (person.isDeleted) {
+                ReminderScheduler.cancelReminder(context, tx.id)
+                continue
+            }
+            ReminderScheduler.scheduleReminder(
+                context = context,
+                transaction = tx,
+                personName = person.fullName,
+                skipIfPast = true
+            )
         }
     }
 }

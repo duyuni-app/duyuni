@@ -3,6 +3,7 @@ package com.duyuni.app.ui.screens
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import com.duyuni.app.data.DebtRepository
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -365,8 +366,8 @@ fun PersonDetailScreen(
                             val single = personWithBalance.balancesByCurrency.firstOrNull()
                             val currCode = single?.currencyCode ?: "DZD"
                             val net = single?.netBalance ?: personWithBalance.netBalance
-                            val isPositive = net > 0.001
-                            val isNegative = net < -0.001
+                            val isPositive = net > DebtRepository.MONEY_EPSILON
+                            val isNegative = net < -DebtRepository.MONEY_EPSILON
 
                             val rawNet = when {
                                 isPositive -> "+ ${Formatters.formatCurrency(net, currCode)}"
@@ -394,7 +395,7 @@ fun PersonDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         } else {
-                            val nonZeroBalances = personWithBalance.balancesByCurrency.filter { abs(it.netBalance) > 0.0001 }
+                            val nonZeroBalances = personWithBalance.balancesByCurrency.filter { abs(it.netBalance) > DebtRepository.MONEY_EPSILON }
                             if (nonZeroBalances.isEmpty()) {
                                 Text(
                                     text = Formatters.maskIfHidden(Formatters.formatCurrency(0.0, "DZD"), isBalancesHidden),
@@ -410,8 +411,8 @@ fun PersonDetailScreen(
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     nonZeroBalances.forEach { bal ->
-                                        val isPos = bal.netBalance > 0.001
-                                        val isNeg = bal.netBalance < -0.001
+                                        val isPos = bal.netBalance > DebtRepository.MONEY_EPSILON
+                                        val isNeg = bal.netBalance < -DebtRepository.MONEY_EPSILON
                                         val rawText = when {
                                             isPos -> "+ ${Formatters.formatCurrency(bal.netBalance, bal.currencyCode)}"
                                             isNeg -> "- ${Formatters.formatCurrency(abs(bal.netBalance), bal.currencyCode)}"
@@ -456,7 +457,7 @@ fun PersonDetailScreen(
                                         color = DebtOwedToYouColor
                                     )
                                 } else {
-                                    val owedList = personWithBalance.balancesByCurrency.filter { it.totalOwedToUser > 0.0001 }
+                                    val owedList = personWithBalance.balancesByCurrency.filter { it.totalOwedToUser > DebtRepository.MONEY_EPSILON }
                                     if (owedList.isEmpty()) {
                                         Text(
                                             text = Formatters.maskIfHidden(Formatters.formatCurrency(0.0, "DZD"), isBalancesHidden),
@@ -501,7 +502,7 @@ fun PersonDetailScreen(
                                         textAlign = TextAlign.End
                                     )
                                 } else {
-                                    val owesList = personWithBalance.balancesByCurrency.filter { it.totalUserOwes > 0.0001 }
+                                    val owesList = personWithBalance.balancesByCurrency.filter { it.totalUserOwes > DebtRepository.MONEY_EPSILON }
                                     if (owesList.isEmpty()) {
                                         Text(
                                             text = Formatters.maskIfHidden(Formatters.formatCurrency(0.0, "DZD"), isBalancesHidden),

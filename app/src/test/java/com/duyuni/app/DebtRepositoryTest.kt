@@ -9,6 +9,7 @@ import com.duyuni.app.data.FirestoreSyncManager
 import com.duyuni.app.model.DebtStatus
 import com.duyuni.app.model.DebtTransaction
 import com.duyuni.app.model.Person
+import com.duyuni.app.model.Repayment
 import com.duyuni.app.model.TransactionType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -394,5 +396,248 @@ class DebtRepositoryTest {
         assertTrue(db.personDao().getAllPeopleListDirect(userId).any { it.id == personB.id && it.isDeleted })
         assertTrue(db.transactionDao().getAllTransactionsListDirect(userId).any { it.id == tx2.id && it.isDeleted })
         assertEquals(2, db.repaymentDao().getAllRepaymentsListDirect(userId).count { it.isDeleted })
+    }
+
+    @Test
+    fun getPeopleWithBalances_overRepaidTransaction_clampsRemainingToZeroAndMarksOverpaid() = runBlocking {
+        val userId = "guest"
+        val person = Person(id = "p_over", userId = userId, firstName = "Amine")
+        db.personDao().insertPerson(person)
+
+        val tx = DebtTransaction(
+            id = "tx_over",
+            userId = userId,
+            personId = person.id,
+            type = TransactionType.LENT,
+            amount = 1000.0
+        )
+        db.transactionDao().insertTransaction(tx)
+        db.repaymentDao().insertRepayments(
+            listOf(
+                Repayment(id = "r_over_1", userId = userId, transactionId = tx.id, personId = person.id, amount = 700.0),
+                Repayment(id = "r_over_2", userId = userId, transactionId = tx.id, personId = person.id, amount = 550.0)
+            )
+        )
+
+        val people = repository.getPeopleWithBalances(userId).first()
+        val pwb = people.single { it.person.id == person.id }
+        val tw = pwb.transactions.single()
+
+        assertEquals(1250.0, tw.totalRepaid, 0.001)
+        assertEquals(0.0, tw.remainingAmount, 0.001)
+        assertTrue(tw.isOverpaid)
+        assertEquals(DebtStatus.PAID, tw.computedStatus)
+        assertEquals(0.0, pwb.totalOwedToUser, 0.001)
+        assertEquals(0.0, pwb.netBalance, 0.001)
+
+        val extraPay = repository.recordRepayment(
+            userId = userId,
+            transactionId = tx.id,
+            personId = person.id,
+            amount = 50.0,
+            repaymentDate = System.currentTimeMillis(),
+            note = "Extra"
+        )
+        assertTrue(extraPay.isFailure)
+        assertFalse(extraPay.exceptionOrNull()?.message?.contains("-") == true)
+    }
+
+    @Test
+    fun updatePerson_onDeletedOrMissingPerson_abortsAndDoesNotResurrect() = runBlocking {
+        val userId = "guest"
+        val person = Person(id = "p_tombstone", userId = userId, firstName = "Samir")
+        db.personDao().insertPerson(person)
+
+        assertTrue(repository.deletePerson(person.id, userId).isSuccess)
+        assertTrue(db.personDao().getPersonByIdDirect(person.id)!!.isDeleted)
+
+        // Stale UI edit tries to update the deleted person with isDeleted = false
+        val staleUpdateRes = repository.updatePerson(
+            person = person.copy(firstName = "Resurrected Samir", isDeleted = false),
+            userId = userId
+        )
+        assertTrue(staleUpdateRes.isFailure)
+        assertTrue(staleUpdateRes.exceptionOrNull() is IllegalStateException)
+        assertEquals("Record no longer exists.", staleUpdateRes.exceptionOrNull()?.message)
+
+        val stored = db.personDao().getPersonByIdDirect(person.id)!!
+        assertTrue(stored.isDeleted)
+        assertEquals("Samir", stored.firstName)
+
+        // Missing ID also aborts
+        val missingRes = repository.updatePerson(
+            person = Person(id = "non_existent_person", userId = userId, firstName = "Ghost"),
+            userId = userId
+        )
+        assertTrue(missingRes.isFailure)
+        assertEquals("Record no longer exists.", missingRes.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun updateTransaction_onDeletedOrMissingTransaction_abortsAndDoesNotResurrect() = runBlocking {
+        val userId = "guest"
+        val person = Person(id = "p_tx_tomb", userId = userId, firstName = "Hakim")
+        db.personDao().insertPerson(person)
+
+        val tx = DebtTransaction(
+            id = "tx_tombstone",
+            userId = userId,
+            personId = person.id,
+            type = TransactionType.LENT,
+            amount = 500.0
+        )
+        db.transactionDao().insertTransaction(tx)
+
+        assertTrue(repository.deleteTransaction(tx.id, userId).isSuccess)
+        assertTrue(db.transactionDao().getTransactionByIdDirect(tx.id)!!.isDeleted)
+
+        // Stale UI edit tries to update the deleted transaction with isDeleted = false
+        val staleEditRes = repository.updateTransaction(
+            transaction = tx.copy(amount = 900.0, isDeleted = false),
+            personName = person.fullName,
+            userId = userId
+        )
+        assertTrue(staleEditRes.isFailure)
+        assertTrue(staleEditRes.exceptionOrNull() is IllegalStateException)
+        assertEquals("Record no longer exists.", staleEditRes.exceptionOrNull()?.message)
+
+        val stored = db.transactionDao().getTransactionByIdDirect(tx.id)!!
+        assertTrue(stored.isDeleted)
+        assertEquals(500.0, stored.amount, 0.001)
+
+        // Missing ID also aborts
+        val missingRes = repository.updateTransaction(
+            transaction = tx.copy(id = "non_existent_tx"),
+            personName = person.fullName,
+            userId = userId
+        )
+        assertTrue(missingRes.isFailure)
+        assertEquals("Record no longer exists.", missingRes.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun markPersonDeleted_whenAlreadyDeleted_doesNotBumpUpdatedAt() = runBlocking {
+        val userId = "guest"
+        val person = Person(
+            id = "p_repeat_delete",
+            userId = userId,
+            firstName = "Amine",
+            createdAt = 1000L,
+            updatedAt = 1000L
+        )
+        db.personDao().insertPerson(person)
+
+        db.personDao().markPersonDeleted(person.id, timestamp = 5000L)
+        val afterFirstDelete = db.personDao().getPersonByIdDirect(person.id)!!
+        assertTrue(afterFirstDelete.isDeleted)
+        assertEquals(5000L, afterFirstDelete.updatedAt)
+
+        // Repeat delete must not update updatedAt because of AND isDeleted = 0
+        db.personDao().markPersonDeleted(person.id, timestamp = 9999L)
+        val afterSecondDelete = db.personDao().getPersonByIdDirect(person.id)!!
+        assertTrue(afterSecondDelete.isDeleted)
+        assertEquals(5000L, afterSecondDelete.updatedAt)
+    }
+
+    @Test
+    fun deleteAllUserData_deletesTargetUserEntitiesOnly() = runBlocking {
+        val targetUser = "user_wipe_target"
+        val otherUser = "user_wipe_other"
+
+        val targetPerson = Person(id = "p_t", userId = targetUser, firstName = "Target")
+        val otherPerson = Person(id = "p_o", userId = otherUser, firstName = "Other")
+        db.personDao().insertPerson(targetPerson)
+        db.personDao().insertPerson(otherPerson)
+
+        val targetTx = DebtTransaction(
+            id = "tx_t",
+            userId = targetUser,
+            personId = targetPerson.id,
+            type = TransactionType.LENT,
+            amount = 500.0
+        )
+        val otherTx = DebtTransaction(
+            id = "tx_o",
+            userId = otherUser,
+            personId = otherPerson.id,
+            type = TransactionType.LENT,
+            amount = 700.0
+        )
+        db.transactionDao().insertTransaction(targetTx)
+        db.transactionDao().insertTransaction(otherTx)
+
+        val targetRep = Repayment(
+            id = "rep_t",
+            userId = targetUser,
+            transactionId = targetTx.id,
+            personId = targetPerson.id,
+            amount = 100.0
+        )
+        val otherRep = Repayment(
+            id = "rep_o",
+            userId = otherUser,
+            transactionId = otherTx.id,
+            personId = otherPerson.id,
+            amount = 200.0
+        )
+        db.repaymentDao().insertRepayment(targetRep)
+        db.repaymentDao().insertRepayment(otherRep)
+
+        repository.deleteAllUserData(targetUser)
+
+        assertTrue(db.personDao().getAllPeopleListDirect(targetUser).isEmpty())
+        assertTrue(db.transactionDao().getAllTransactionsListDirect(targetUser).isEmpty())
+        assertTrue(db.repaymentDao().getAllRepaymentsListDirect(targetUser).isEmpty())
+
+        assertEquals(1, db.personDao().getAllPeopleListDirect(otherUser).size)
+        assertEquals(1, db.transactionDao().getAllTransactionsListDirect(otherUser).size)
+        assertEquals(1, db.repaymentDao().getAllRepaymentsListDirect(otherUser).size)
+    }
+
+    @Test
+    fun purgeOldTombstones_deletesExpiredTombstonesOnlyAndRespectsOnlyCleanFlag() = runBlocking {
+        assertEquals(0.0001, DebtRepository.MONEY_EPSILON, 0.0)
+
+        val userId = "user_purge_test"
+        val now = com.duyuni.app.util.TrustedClock.now(context)
+        val oldTs = now - (91L * 24L * 60L * 60L * 1000L)
+        val recentTs = now - (10L * 24L * 60L * 60L * 1000L)
+
+        val activePerson = Person(id = "p_active", userId = userId, firstName = "Active", isDeleted = false, updatedAt = oldTs)
+        val recentDeletedPerson = Person(id = "p_recent_del", userId = userId, firstName = "Recent", isDeleted = true, isDirty = false, updatedAt = recentTs)
+        val oldCleanDeletedPerson = Person(id = "p_old_clean", userId = userId, firstName = "OldClean", isDeleted = true, isDirty = false, updatedAt = oldTs)
+        val oldDirtyDeletedPerson = Person(id = "p_old_dirty", userId = userId, firstName = "OldDirty", isDeleted = true, isDirty = true, updatedAt = oldTs)
+        db.personDao().insertPeopleRaw(listOf(activePerson, recentDeletedPerson, oldCleanDeletedPerson, oldDirtyDeletedPerson))
+
+        val activeTx = DebtTransaction(id = "tx_active", userId = userId, personId = activePerson.id, type = TransactionType.LENT, amount = 500.0, isDeleted = false, updatedAt = oldTs)
+        val recentDeletedTx = DebtTransaction(id = "tx_recent_del", userId = userId, personId = activePerson.id, type = TransactionType.LENT, amount = 500.0, isDeleted = true, isDirty = false, updatedAt = recentTs)
+        val oldCleanDeletedTx = DebtTransaction(id = "tx_old_clean", userId = userId, personId = activePerson.id, type = TransactionType.LENT, amount = 500.0, isDeleted = true, isDirty = false, updatedAt = oldTs)
+        val oldDirtyDeletedTx = DebtTransaction(id = "tx_old_dirty", userId = userId, personId = activePerson.id, type = TransactionType.LENT, amount = 500.0, isDeleted = true, isDirty = true, updatedAt = oldTs)
+        db.transactionDao().insertTransactionsRaw(listOf(activeTx, recentDeletedTx, oldCleanDeletedTx, oldDirtyDeletedTx))
+
+        val activeRep = Repayment(id = "rep_active", userId = userId, transactionId = activeTx.id, personId = activePerson.id, amount = 100.0, isDeleted = false, updatedAt = oldTs)
+        val recentDeletedRep = Repayment(id = "rep_recent_del", userId = userId, transactionId = activeTx.id, personId = activePerson.id, amount = 100.0, isDeleted = true, isDirty = false, updatedAt = recentTs)
+        val oldCleanDeletedRep = Repayment(id = "rep_old_clean", userId = userId, transactionId = activeTx.id, personId = activePerson.id, amount = 100.0, isDeleted = true, isDirty = false, updatedAt = oldTs)
+        val oldDirtyDeletedRep = Repayment(id = "rep_old_dirty", userId = userId, transactionId = activeTx.id, personId = activePerson.id, amount = 100.0, isDeleted = true, isDirty = true, updatedAt = oldTs)
+        db.repaymentDao().insertRepaymentsRaw(listOf(activeRep, recentDeletedRep, oldCleanDeletedRep, oldDirtyDeletedRep))
+
+        // Phase 1: onlyClean = true purges ONLY old clean tombstones (leaves dirty old tombstones for next sync)
+        val cleanPurgedCount = repository.purgeOldTombstones(onlyClean = true)
+        assertEquals(3, cleanPurgedCount)
+
+        val peopleAfterClean = db.personDao().getAllPeopleListDirect(userId).map { it.id }.toSet()
+        val txsAfterClean = db.transactionDao().getAllTransactionsListDirect(userId).map { it.id }.toSet()
+        val repsAfterClean = db.repaymentDao().getAllRepaymentsListDirect(userId).map { it.id }.toSet()
+        assertEquals(setOf("p_active", "p_recent_del", "p_old_dirty"), peopleAfterClean)
+        assertEquals(setOf("tx_active", "tx_recent_del", "tx_old_dirty"), txsAfterClean)
+        assertEquals(setOf("rep_active", "rep_recent_del", "rep_old_dirty"), repsAfterClean)
+
+        // Phase 2: onlyClean = false purges remaining expired tombstones, keeping active and recent tombstones
+        val allOldPurgedCount = repository.purgeOldTombstones(onlyClean = false)
+        assertEquals(3, allOldPurgedCount)
+
+        assertEquals(setOf("p_active", "p_recent_del"), db.personDao().getAllPeopleListDirect(userId).map { it.id }.toSet())
+        assertEquals(setOf("tx_active", "tx_recent_del"), db.transactionDao().getAllTransactionsListDirect(userId).map { it.id }.toSet())
+        assertEquals(setOf("rep_active", "rep_recent_del"), db.repaymentDao().getAllRepaymentsListDirect(userId).map { it.id }.toSet())
     }
 }

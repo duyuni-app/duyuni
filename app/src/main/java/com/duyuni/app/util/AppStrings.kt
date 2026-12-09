@@ -132,6 +132,7 @@ interface AppStrings {
     val partialPaymentBadge: String
     val validationPaymentAmountInvalid: String
     val validationPaymentExceedsRemaining: String
+    val overpaidIndicator: String
 
     // Settings Dialog
     val settingsTitle: String
@@ -618,6 +619,7 @@ object AppStringsProvider {
         override val partialPaymentBadge = "سداد جزئي"
         override val validationPaymentAmountInvalid = "يرجى إدخال مبلغ سداد صحيح أكبر من 0"
         override val validationPaymentExceedsRemaining = "مبلغ السداد لا يمكن أن يتجاوز المبلغ المتبقي"
+        override val overpaidIndicator = "مدفوع بالزيادة"
 
         override val settingsTitle = "الإعدادات والحساب"
         override val languageSectionTitle = "لغة التطبيق"
@@ -1095,6 +1097,7 @@ object AppStringsProvider {
         override val partialPaymentBadge = "Partial Repayment"
         override val validationPaymentAmountInvalid = "Please enter a valid payment amount greater than 0"
         override val validationPaymentExceedsRemaining = "Payment amount cannot exceed the remaining balance"
+        override val overpaidIndicator = "Overpaid"
 
         override val settingsTitle = "Settings & Account"
         override val languageSectionTitle = "Application Language"
@@ -1572,6 +1575,7 @@ object AppStringsProvider {
         override val partialPaymentBadge = "Remboursement partiel"
         override val validationPaymentAmountInvalid = "Veuillez entrer un montant de paiement valide supérieur à 0"
         override val validationPaymentExceedsRemaining = "Le montant du paiement ne peut pas dépasser le reste dû"
+        override val overpaidIndicator = "Surpayé"
 
         override val settingsTitle = "Paramètres et compte"
         override val languageSectionTitle = "Langue de l'application"

@@ -21,6 +21,9 @@ interface RepaymentDao {
     @Query("SELECT * FROM repayments WHERE userId = :userId AND isDeleted = 0")
     suspend fun getRepaymentsListDirect(userId: String): List<Repayment>
 
+    @Query("SELECT * FROM repayments WHERE userId = :userId AND transactionId IN (:transactionIds) AND isDeleted = 0")
+    suspend fun getRepaymentsForTransactionsDirect(userId: String, transactionIds: List<String>): List<Repayment>
+
     @Query("SELECT * FROM repayments WHERE userId = :userId")
     suspend fun getAllRepaymentsListDirect(userId: String): List<Repayment>
 
@@ -91,4 +94,10 @@ interface RepaymentDao {
 
     @Query("DELETE FROM repayments WHERE userId = :userId")
     suspend fun deleteAllRepaymentsForUser(userId: String)
+
+    @Query("DELETE FROM repayments WHERE isDeleted = 1 AND updatedAt < :cutoffTimestamp")
+    suspend fun purgeOldTombstones(cutoffTimestamp: Long): Int
+
+    @Query("DELETE FROM repayments WHERE isDeleted = 1 AND isDirty = 0 AND updatedAt < :cutoffTimestamp")
+    suspend fun purgeOldCleanTombstones(cutoffTimestamp: Long): Int
 }

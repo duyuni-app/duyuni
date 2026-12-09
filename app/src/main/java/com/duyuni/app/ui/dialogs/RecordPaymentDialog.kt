@@ -24,6 +24,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import com.duyuni.app.data.DebtRepository
 import com.duyuni.app.ui.components.DuyuniTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,6 +61,7 @@ fun RecordPaymentDialog(
     transactionWithRepayments: TransactionWithRepayments,
     currencyCode: String,
     isSaving: Boolean = false,
+    isOverpaid: Boolean = transactionWithRepayments.isOverpaid,
     onDismiss: () -> Unit,
     onConfirmPayment: (amount: Double, date: Long, note: String) -> Unit
 ) {
@@ -74,7 +76,8 @@ fun RecordPaymentDialog(
         }
     }
     val tx = transactionWithRepayments.transaction
-    val remaining = transactionWithRepayments.remainingAmount
+    val effectiveIsOverpaid = isOverpaid || transactionWithRepayments.isOverpaid
+    val remaining = maxOf(0.0, transactionWithRepayments.remainingAmount)
 
     val appCurrency = AppCurrency.fromCode(currencyCode)
     val currentLang = AppLanguageManager.currentLanguage.value
@@ -183,23 +186,44 @@ fun RecordPaymentDialog(
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "${strings.remainingAmount}:",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
+                                color = if (effectiveIsOverpaid) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
                             )
-                            Text(
-                                text = Formatters.maskIfHidden(
-                                    Formatters.formatCurrency(remaining, currencyCode),
-                                    isBalancesHidden
-                                ),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            if (effectiveIsOverpaid) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.testTag("overpaid_indicator")
+                                ) {
+                                    Text(
+                                        text = strings.overpaidIndicator,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = Formatters.maskIfHidden(
+                                        Formatters.formatCurrency(remaining, currencyCode),
+                                        isBalancesHidden
+                                    ),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
                 }
@@ -211,23 +235,25 @@ fun RecordPaymentDialog(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val formattedFullRemaining = remember(remaining) {
-                        if (remaining.isFinite()) {
-                            remaining.toBigDecimal().setScale(2, RoundingMode.HALF_UP).toPlainString()
-                        } else ""
+                    if (remaining > DebtRepository.MONEY_EPSILON) {
+                        val formattedFullRemaining = remember(remaining) {
+                            if (remaining.isFinite()) {
+                                remaining.toBigDecimal().setScale(2, RoundingMode.HALF_UP).toPlainString()
+                            } else ""
+                        }
+                        FilterChip(
+                            selected = amountText == formattedFullRemaining,
+                            onClick = {
+                                amountText = formattedFullRemaining
+                                amountError = null
+                            },
+                            label = { Text(strings.fullPaymentSettledBadge) },
+                            leadingIcon = {
+                                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            modifier = Modifier.testTag("quick_full_payoff")
+                        )
                     }
-                    FilterChip(
-                        selected = amountText == formattedFullRemaining,
-                        onClick = {
-                            amountText = formattedFullRemaining
-                            amountError = null
-                        },
-                        label = { Text(strings.fullPaymentSettledBadge) },
-                        leadingIcon = {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        modifier = Modifier.testTag("quick_full_payoff")
-                    )
 
                     if (remaining > 100) {
                         val halfRounded = remember(remaining) {
@@ -307,7 +333,7 @@ fun RecordPaymentDialog(
                         return@Button
                     }
                     val maxAllowed = if (remaining.isFinite()) {
-                        BigDecimal.valueOf(remaining).add(BigDecimal("0.001"))
+                        BigDecimal.valueOf(remaining).add(BigDecimal.valueOf(DebtRepository.MONEY_EPSILON))
                     } else {
                         BigDecimal.ZERO
                     }

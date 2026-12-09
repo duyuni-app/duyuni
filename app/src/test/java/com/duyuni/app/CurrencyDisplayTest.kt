@@ -2,6 +2,8 @@ package com.duyuni.app
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import com.duyuni.app.model.CurrencyBalance
 import com.duyuni.app.model.DebtStatus
@@ -157,5 +159,43 @@ class CurrencyDisplayTest {
         assertEquals("100 €", Formatters.formatCurrency(100.0, "EUR", AppLanguageManager.LANG_ENGLISH))
         assertEquals("100 $", Formatters.formatCurrency(100.0, "USD", AppLanguageManager.LANG_ARABIC))
         assertEquals("100 $", Formatters.formatCurrency(100.0, "USD", AppLanguageManager.LANG_ENGLISH))
+    }
+
+    @Test
+    fun recordPaymentDialog_whenOverpaid_displaysOverpaidIndicatorInsteadOfNegativeRemaining() {
+        val tx = DebtTransaction(
+            id = "tx_overpaid_ui",
+            userId = "u1",
+            personId = "p1",
+            type = TransactionType.LENT,
+            amount = 100.0,
+            currencyCode = "EUR",
+            transactionDate = 1700000000000L
+        )
+        val tw = TransactionWithRepayments(
+            transaction = tx,
+            personName = "Salim",
+            repayments = emptyList(),
+            totalRepaid = 150.0,
+            remainingAmount = -50.0,
+            computedStatus = DebtStatus.PAID,
+            dueState = DueState.PAID,
+            daysDiff = 0
+        )
+
+        composeTestRule.setContent {
+            DainTheme {
+                RecordPaymentDialog(
+                    transactionWithRepayments = tw,
+                    currencyCode = tx.currencyCode,
+                    onDismiss = {},
+                    onConfirmPayment = { _, _, _ -> }
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("overpaid_indicator").assertIsDisplayed()
+        assertEquals(0, composeTestRule.onAllNodesWithText("-50", substring = true).fetchSemanticsNodes().size)
     }
 }

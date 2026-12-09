@@ -16,9 +16,12 @@ import java.util.Locale
 object Formatters {
 
     // Ensures Western digits (0-9) even if system locale is Arabic
-    private val decimalSymbols = DecimalFormatSymbols(Locale.US)
-    private val dzdFormat = DecimalFormat("#,##0.##", decimalSymbols)
-    private val dzdFormatZeroDecimals = DecimalFormat("#,##0", decimalSymbols)
+    private val dzdFormat: ThreadLocal<DecimalFormat> = ThreadLocal.withInitial {
+        DecimalFormat("#,##0.##", DecimalFormatSymbols(Locale.US))
+    }
+    private val dzdFormatZeroDecimals: ThreadLocal<DecimalFormat> = ThreadLocal.withInitial {
+        DecimalFormat("#,##0", DecimalFormatSymbols(Locale.US))
+    }
 
     fun formatDzd(
         amount: Double,
@@ -34,9 +37,9 @@ object Formatters {
     ): String {
         val hasDecimals = (amount % 1.0) != 0.0
         val formattedNumber = if (hasDecimals) {
-            dzdFormat.format(amount)
+            dzdFormat.get()!!.format(amount)
         } else {
-            dzdFormatZeroDecimals.format(amount)
+            dzdFormatZeroDecimals.get()!!.format(amount)
         }
         val currency = AppCurrency.fromCode(currencyCode)
         val symbol = if (language == AppLanguageManager.LANG_ARABIC) currency.symbolAr else currency.symbolEn
@@ -88,46 +91,6 @@ object Formatters {
             }
         }
         return builder.toString()
-    }
-
-    private val US_GROUPED_AMOUNT_REGEX = Regex("^\\d{1,3}(,\\d{3})+(\\.\\d+)?$")
-    private val EU_GROUPED_AMOUNT_REGEX = Regex("^\\d{1,3}(\\.\\d{3})+(,\\d+)?$")
-
-    fun sanitizeAmountInput(input: String): String {
-        val western = toWesternDigits(input)
-            .replace("\u066C", "") // Arabic thousands separator (٬)
-            .replace("\\s+".toRegex(), "")
-
-        val normalizedInput = when {
-            US_GROUPED_AMOUNT_REGEX.matches(western) -> western.replace(",", "")
-            EU_GROUPED_AMOUNT_REGEX.matches(western) -> western.replace(".", "").replace(',', '.')
-            else -> western
-        }
-
-        val sb = java.lang.StringBuilder(normalizedInput.length)
-        var hasDecimal = false
-        for (char in normalizedInput) {
-            when {
-                char in '0'..'9' -> sb.append(char)
-                (char == '.' || char == ',' || char == '\u066B') && !hasDecimal -> {
-                    sb.append('.')
-                    hasDecimal = true
-                }
-            }
-        }
-        return sb.toString()
-    }
-
-    fun parseAmount(input: String): BigDecimal? {
-        val sanitized = sanitizeAmountInput(input)
-        if (sanitized.isEmpty() || sanitized == ".") return null
-        return try {
-            val bd = BigDecimal(sanitized)
-            val asDouble = bd.toDouble()
-            if (asDouble.isNaN() || asDouble.isInfinite()) null else bd
-        } catch (_: NumberFormatException) {
-            null
-        }
     }
 
     fun formatEditableAmount(amount: Double): String {

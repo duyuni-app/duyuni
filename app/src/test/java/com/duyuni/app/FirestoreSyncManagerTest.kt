@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.duyuni.app.data.AppDatabase
+import com.duyuni.app.data.ClockProbeResult
 import com.duyuni.app.data.DebtRepository
 import com.duyuni.app.data.FirestoreSyncManager
 import com.duyuni.app.data.RemoteFetchResult
@@ -18,13 +19,17 @@ import com.duyuni.app.model.Repayment
 import com.duyuni.app.model.TransactionType
 import com.duyuni.app.util.AppStringsProvider
 import com.duyuni.app.util.TrustedClock
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -66,12 +71,24 @@ class FirestoreSyncManagerTest {
         var onBeforePushTransactionsBatch: (suspend (List<DebtTransaction>) -> Unit)? = null
         var onBeforePushRepaymentsBatch: (suspend (List<Repayment>) -> Unit)? = null
         var fetchDelayMs: Long = 0L
+        var probeRoundTripMs: Long = 50L
+        var probeDelayMs: Long = 0L
+        var failProbeException: Exception? = null
+        var probeCalls = 0
         val concurrentSyncCount = AtomicInteger(0)
         var maxObservedConcurrentSync = 0
         var fetchCalled = false
 
-        override suspend fun fetchServerTimeMillis(userId: String): Long? {
-            return serverTimeMillis
+        override suspend fun probeServerTime(userId: String): ClockProbeResult? {
+            probeCalls++
+            if (probeDelayMs > 0L) delay(probeDelayMs)
+            failProbeException?.let { throw it }
+            val ts = serverTimeMillis ?: return null
+            return ClockProbeResult(
+                serverTimeMs = ts,
+                roundTripMs = probeRoundTripMs,
+                localTimeMs = TrustedClock.systemTimeProvider()
+            )
         }
 
         override suspend fun fetchRemotePeople(
@@ -799,27 +816,88 @@ class FirestoreSyncManagerTest {
     }
 
     @Test
-    fun syncUserData_calibratesTrustedClockFromPulledServerUpdatedAtWithoutPingWrite() = runBlocking {
-        val userId = "user_pull_clock"
-        val deviceClock2030 = 1_893_456_000_000L
-        val serverTime2026 = 1_796_000_000_000L
-        TrustedClock.systemTimeProvider = { deviceClock2030 }
-        fakeTransport.serverTimeMillis = null
+    fun syncUserData_20HourOldPulledDocumentDoesNotSetNegative20HourClockOffset() = runBlocking {
+        val userId = "user_bh01_20h"
+        val currentEpoch = 1_800_000_000_000L
+        val twentyHoursMs = 20L * 60L * 60L * 1000L
+        val doc20HoursOldTime = currentEpoch - twentyHoursMs
 
-        val remotePerson = Person(
-            id = "p_server_ts",
+        TrustedClock.systemTimeProvider = { currentEpoch }
+
+        // Even when no probe result is returned (null) and the pulled doc is 20 hours old,
+        // TrustedClock must NOT calibrate from the pulled doc's serverUpdatedAt.
+        fakeTransport.serverTimeMillis = null
+        val oldPerson = Person(
+            id = "p_old_20h",
             userId = userId,
-            firstName = "Pulled User",
-            updatedAt = serverTime2026
+            firstName = "Idle Account Contact",
+            updatedAt = doc20HoursOldTime
         )
-        fakeTransport.remotePeople = listOf(remotePerson)
-        fakeTransport.remoteServerTimes["p_server_ts"] = serverTime2026
+        fakeTransport.remotePeople = listOf(oldPerson)
+        fakeTransport.remoteServerTimes["p_old_20h"] = doc20HoursOldTime
 
         syncManager.syncUserData(userId)
 
         assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
-        assertEquals(serverTime2026, TrustedClock.now(context))
-        assertEquals(serverTime2026 - deviceClock2030, TrustedClock.getOffsetMs(context))
+        assertEquals(1, fakeTransport.probeCalls)
+        assertEquals(0L, TrustedClock.getOffsetMs(context))
+        assertEquals(currentEpoch, TrustedClock.now(context))
+        assertFalse(TrustedClock.hasServerOffset(context))
+
+        // When true server probe reports actual current server time while pulling a 20h-old doc,
+        // offset matches the live probe (0ms), NEVER -20 hours.
+        fakeTransport.serverTimeMillis = currentEpoch
+        syncManager.clearSyncCursorForTesting(userId)
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertEquals(0L, TrustedClock.getOffsetMs(context))
+        assertEquals(currentEpoch, TrustedClock.now(context))
+        assertTrue(TrustedClock.hasServerOffset(context))
+    }
+
+    @Test
+    fun syncUserData_rejectsClockCalibrationWhenRoundTripExceeds5Seconds() = runBlocking {
+        val userId = "user_bh01_slow_rtt"
+        val localNow = 1_800_000_000_000L
+        val existingOffsetMs = 30_000L
+        TrustedClock.systemTimeProvider = { localNow }
+        TrustedClock.updateFromServerTime(context, localNow + existingOffsetMs, localNow, roundTripMs = 50L)
+
+        // Probe returns a dramatically different timestamp, but RTT > 5000ms -> reject
+        fakeTransport.serverTimeMillis = localNow - 7_200_000L
+        fakeTransport.probeRoundTripMs = 5_001L
+
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertEquals(existingOffsetMs, TrustedClock.getOffsetMs(context))
+        assertEquals(localNow + existingOffsetMs, TrustedClock.now(context))
+    }
+
+    @Test
+    fun syncUserData_probeFailureContinuesSyncAndPreservesPreviousClockOffset() = runBlocking {
+        val userId = "user_bh01_probe_fail"
+        val localNow = 1_800_000_000_000L
+        val existingOffsetMs = 15_000L
+        TrustedClock.systemTimeProvider = { localNow }
+        TrustedClock.updateFromServerTime(context, localNow + existingOffsetMs, localNow, roundTripMs = 40L)
+
+        fakeTransport.failProbeException = RuntimeException("Transient clock probe failure")
+        val remotePerson = Person(
+            id = "p_probe_fail",
+            userId = userId,
+            firstName = "Synced Despite Probe Error",
+            updatedAt = localNow - 3_600_000L
+        )
+        fakeTransport.remotePeople = listOf(remotePerson)
+        fakeTransport.remoteServerTimes["p_probe_fail"] = localNow - 3_600_000L
+
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertEquals(existingOffsetMs, TrustedClock.getOffsetMs(context))
+        assertEquals(1, db.personDao().getPeopleListDirect(userId).size)
     }
 
     @Test
@@ -1054,18 +1132,28 @@ class FirestoreSyncManagerTest {
         val shadowAlarmManager = org.robolectric.Shadows.shadowOf(alarmManager)
         assertEquals(2, shadowAlarmManager.scheduledAlarms.size)
 
-        // Remote marks one PAID, soft-deletes the other, and adds a new active future transaction
+        // Remote marks one PAID (with its full repayment), soft-deletes the other, and adds a new active future transaction
         fakeTransport.remoteTransactions = listOf(
             txPaidLocallySoonToBeRemote.copy(status = DebtStatus.PAID, updatedAt = 2000L),
             txDeletedSoonToBeRemote.copy(isDeleted = true, updatedAt = 2000L),
             txRemoteNewFuture
+        )
+        fakeTransport.remoteRepayments = listOf(
+            Repayment(
+                id = "rep_becomes_paid",
+                userId = userId,
+                transactionId = txPaidLocallySoonToBeRemote.id,
+                personId = person.id,
+                amount = 1000.0,
+                updatedAt = 2000L
+            )
         )
 
         syncManager.syncUserData(userId)
 
         assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
         assertEquals(1, shadowAlarmManager.scheduledAlarms.size)
-        val expectedTrigger = futureDue - java.util.concurrent.TimeUnit.DAYS.toMillis(2)
+        val expectedTrigger = com.duyuni.app.notifications.ReminderScheduler.computeReminderTimeMillis(futureDue, 2)
         assertEquals(expectedTrigger, shadowAlarmManager.scheduledAlarms.single().triggerAtTime)
     }
 
@@ -1085,5 +1173,274 @@ class FirestoreSyncManagerTest {
         fakeTransport.fetchDelayMs = 0L
         syncManager.syncUserData(userId)
         assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+    }
+
+    @Test
+    fun syncUserData_recomputesDivergedTransactionStatusFromRepaymentsAndPushesBack() = runBlocking {
+        val userId = "user_bm01_status"
+        val person = Person(id = "p_bm01", userId = userId, firstName = "Karim", updatedAt = 1000L)
+        // Remote transaction claims ACTIVE even though repayments cover full 1000.0 (e.g. concurrent repayment on another device)
+        val divergedRemoteTx = DebtTransaction(
+            id = "tx_bm01_full",
+            userId = userId,
+            personId = person.id,
+            type = TransactionType.LENT,
+            amount = 1000.0,
+            status = DebtStatus.ACTIVE,
+            updatedAt = 2000L
+        )
+        val rep1 = Repayment(
+            id = "r_bm01_1",
+            userId = userId,
+            transactionId = divergedRemoteTx.id,
+            personId = person.id,
+            amount = 400.0,
+            updatedAt = 2000L
+        )
+        val rep2 = Repayment(
+            id = "r_bm01_2",
+            userId = userId,
+            transactionId = divergedRemoteTx.id,
+            personId = person.id,
+            amount = 600.0,
+            updatedAt = 2500L
+        )
+        // Also test partial-only case: status claims PAID while repayments only sum to 300/1000
+        val overClaimedTx = DebtTransaction(
+            id = "tx_bm01_partial",
+            userId = userId,
+            personId = person.id,
+            type = TransactionType.BORROWED,
+            amount = 1000.0,
+            status = DebtStatus.PAID,
+            updatedAt = 2000L
+        )
+        val partialRep = Repayment(
+            id = "r_bm01_partial",
+            userId = userId,
+            transactionId = overClaimedTx.id,
+            personId = person.id,
+            amount = 300.0,
+            updatedAt = 2100L
+        )
+
+        fakeTransport.remotePeople = listOf(person)
+        fakeTransport.remoteTransactions = listOf(divergedRemoteTx, overClaimedTx)
+        fakeTransport.remoteRepayments = listOf(rep1, rep2, partialRep)
+
+        syncManager.syncUserData(userId)
+
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+
+        val localTxs = db.transactionDao().getTransactionsListDirect(userId).associateBy { it.id }
+        assertEquals(DebtStatus.PAID, localTxs[divergedRemoteTx.id]?.status)
+        assertEquals(DebtStatus.PARTIALLY_PAID, localTxs[overClaimedTx.id]?.status)
+        assertTrue(db.transactionDao().getDirtyTransactions(userId).isEmpty())
+
+        val pushedById = fakeTransport.pushedTransactions.associateBy { it.id }
+        assertEquals(DebtStatus.PAID, pushedById[divergedRemoteTx.id]?.status)
+        assertEquals(DebtStatus.PARTIALLY_PAID, pushedById[overClaimedTx.id]?.status)
+        assertTrue(fakeTransport.remoteTransactions.first { it.id == divergedRemoteTx.id }.status == DebtStatus.PAID)
+        assertTrue(fakeTransport.remoteTransactions.first { it.id == overClaimedTx.id }.status == DebtStatus.PARTIALLY_PAID)
+    }
+
+    @Test
+    fun syncUserData_reconcilesFullOnLoginSwitchAndOnlyChangedIdsOnIncrementalSync() = runBlocking {
+        val userId = "user_bm04_a"
+        val otherUserId = "user_bm04_b"
+        val now = System.currentTimeMillis()
+        val futureDue = now + java.util.concurrent.TimeUnit.DAYS.toMillis(5)
+        val person = Person(id = "p_bm04", userId = userId, firstName = "Nadia", updatedAt = 1000L)
+
+        val tx1 = DebtTransaction(
+            id = "tx_bm04_1",
+            userId = userId,
+            personId = person.id,
+            type = TransactionType.LENT,
+            amount = 500.0,
+            dueDate = futureDue,
+            reminderDaysBefore = 1,
+            updatedAt = 1000L
+        )
+        val tx2 = DebtTransaction(
+            id = "tx_bm04_2",
+            userId = userId,
+            personId = person.id,
+            type = TransactionType.LENT,
+            amount = 700.0,
+            dueDate = futureDue,
+            reminderDaysBefore = 2,
+            updatedAt = 1000L
+        )
+        val tx3 = DebtTransaction(
+            id = "tx_bm04_3",
+            userId = userId,
+            personId = person.id,
+            type = TransactionType.BORROWED,
+            amount = 900.0,
+            updatedAt = 1000L
+        )
+        fakeTransport.remotePeople = listOf(person)
+        fakeTransport.remoteTransactions = listOf(tx1, tx2, tx3)
+        fakeTransport.remoteServerTimes[person.id] = 1000L
+        fakeTransport.remoteServerTimes[tx1.id] = 1000L
+        fakeTransport.remoteServerTimes[tx2.id] = 1000L
+        fakeTransport.remoteServerTimes[tx3.id] = 1000L
+
+        // 1. Initial login sync -> full reconcile runs across all 3 transactions
+        syncManager.syncUserData(userId)
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertTrue(syncManager.lastReconcileWasFullForTesting)
+        assertEquals(3, syncManager.lastReconciledTxCountForTesting)
+
+        // 2. Subsequent incremental sync with no changes -> non-full reconcile with 0 items
+        syncManager.syncUserData(userId)
+        assertFalse(syncManager.lastReconcileWasFullForTesting)
+        assertEquals(0, syncManager.lastReconciledTxCountForTesting)
+
+        // 3. Incremental sync with 1 updated tx + 1 orphan tx missing local person -> reconciles ONLY those 2, no NPE
+        val tx1Updated = tx1.copy(reminderDaysBefore = 3, updatedAt = 2000L)
+        val orphanTx = DebtTransaction(
+            id = "tx_bm04_orphan",
+            userId = userId,
+            personId = "missing_person_id",
+            type = TransactionType.LENT,
+            amount = 200.0,
+            dueDate = futureDue,
+            reminderDaysBefore = 1,
+            updatedAt = 2000L
+        )
+        fakeTransport.remoteTransactions = listOf(tx1Updated, tx2, tx3, orphanTx)
+        fakeTransport.remoteServerTimes[tx1.id] = 2000L
+        fakeTransport.remoteServerTimes[orphanTx.id] = 2000L
+
+        syncManager.syncUserData(userId)
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertFalse(syncManager.lastReconcileWasFullForTesting)
+        assertEquals(2, syncManager.lastReconciledTxCountForTesting)
+
+        // 4. Switching user triggers full reconcile for the new user
+        val otherPerson = Person(id = "p_bm04_b", userId = otherUserId, firstName = "Karim", updatedAt = 1000L)
+        val otherTx = DebtTransaction(
+            id = "tx_bm04_b1",
+            userId = otherUserId,
+            personId = otherPerson.id,
+            type = TransactionType.LENT,
+            amount = 300.0,
+            updatedAt = 1000L
+        )
+        fakeTransport.remotePeople = listOf(otherPerson)
+        fakeTransport.remoteTransactions = listOf(otherTx)
+        fakeTransport.remoteServerTimes[otherPerson.id] = 1000L
+        fakeTransport.remoteServerTimes[otherTx.id] = 1000L
+
+        syncManager.syncUserData(otherUserId)
+        assertEquals(SyncStatus.SYNCED, syncManager.syncState.value.status)
+        assertTrue(syncManager.lastReconcileWasFullForTesting)
+        assertEquals(1, syncManager.lastReconciledTxCountForTesting)
+    }
+
+    @Test
+    fun parseRemoteTransactionData_skipsInvalidAmountsAndSafelyDefaultsUnknownEnums() {
+        val now = 1_700_000_000_000L
+
+        val invalidAmounts = listOf(null, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, 0.0, -25.0, 1e12 + 1.0)
+        invalidAmounts.forEachIndexed { idx, badAmount ->
+            val parsed = FirestoreSyncManager.parseRemoteTransactionData(
+                docId = "tx_bad_$idx",
+                fallbackUserId = "u1",
+                currentServerTimeMs = now,
+                id = "tx_bad_$idx",
+                userId = "u1",
+                personId = "p1",
+                typeStr = "LENT",
+                amount = badAmount,
+                currencyCode = "DZD",
+                transactionDate = now,
+                dueDate = null,
+                note = "bad",
+                statusStr = "ACTIVE",
+                reminderDaysBefore = null,
+                createdAt = now,
+                updatedAt = now,
+                remoteServerUpdatedAtMs = now,
+                isDeleted = false
+            )
+            assertNull("Expected null for invalid amount=$badAmount", parsed)
+        }
+
+        val defaultedEnums = FirestoreSyncManager.parseRemoteTransactionData(
+            docId = "tx_unknown_enums",
+            fallbackUserId = "u1",
+            currentServerTimeMs = now,
+            id = "tx_unknown_enums",
+            userId = "u1",
+            personId = "p1",
+            typeStr = "FUTURE_UNKNOWN_TYPE",
+            amount = 1e12,
+            currencyCode = "USD",
+            transactionDate = now,
+            dueDate = null,
+            note = "valid boundary",
+            statusStr = "FUTURE_UNKNOWN_STATUS",
+            reminderDaysBefore = 2L,
+            createdAt = now,
+            updatedAt = now,
+            remoteServerUpdatedAtMs = now,
+            isDeleted = false
+        )
+        assertNotNull(defaultedEnums)
+        assertEquals(TransactionType.LENT, defaultedEnums!!.type)
+        assertEquals(DebtStatus.ACTIVE, defaultedEnums.status)
+        assertEquals(1e12, defaultedEnums.amount, 0.0)
+        assertEquals(2, defaultedEnums.reminderDaysBefore)
+
+        val validParsed = FirestoreSyncManager.parseRemoteTransactionData(
+            docId = "tx_valid",
+            fallbackUserId = "u1",
+            currentServerTimeMs = now,
+            id = "tx_valid",
+            userId = "u1",
+            personId = "p1",
+            typeStr = "BORROWED",
+            amount = 450.5,
+            currencyCode = "EUR",
+            transactionDate = now,
+            dueDate = now + 10_000L,
+            note = "ok",
+            statusStr = "PARTIALLY_PAID",
+            reminderDaysBefore = 1L,
+            createdAt = now,
+            updatedAt = now,
+            remoteServerUpdatedAtMs = now,
+            isDeleted = false
+        )
+        assertNotNull(validParsed)
+        assertEquals(TransactionType.BORROWED, validParsed!!.type)
+        assertEquals(DebtStatus.PARTIALLY_PAID, validParsed.status)
+        assertEquals(450.5, validParsed.amount, 0.001)
+    }
+
+    @Test
+    fun syncUserData_whenCancelled_propagatesCancellationExceptionWithoutErrorState() = runBlocking {
+        fakeTransport.fetchDelayMs = 5_000L
+        var caughtCancellation = false
+
+        val job = launch {
+            try {
+                syncManager.syncUserData("user_cancel_test")
+            } catch (e: CancellationException) {
+                caughtCancellation = true
+                throw e
+            }
+        }
+
+        delay(50L)
+        job.cancel()
+        job.join()
+
+        assertTrue(caughtCancellation)
+        assertTrue(job.isCancelled)
+        assertFalse(syncManager.syncState.value.status == SyncStatus.ERROR)
     }
 }

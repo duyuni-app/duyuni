@@ -19,6 +19,9 @@ interface PersonDao {
     @Query("SELECT * FROM people WHERE userId = :userId AND isDeleted = 0")
     suspend fun getPeopleListDirect(userId: String): List<Person>
 
+    @Query("SELECT * FROM people WHERE userId = :userId AND id IN (:ids)")
+    suspend fun getPeopleByIdsIncludingDeletedDirect(userId: String, ids: List<String>): List<Person>
+
     @Query("SELECT * FROM people WHERE id = :id LIMIT 1")
     suspend fun getPersonByIdDirect(id: String): Person?
 
@@ -60,7 +63,7 @@ interface PersonDao {
     @Query("UPDATE people SET isDirty = 1 WHERE userId = :userId")
     suspend fun markAllPeopleDirtyForUser(userId: String)
 
-    @Query("UPDATE people SET isDeleted = 1, updatedAt = :timestamp, isDirty = 1 WHERE id = :id")
+    @Query("UPDATE people SET isDeleted = 1, updatedAt = :timestamp, isDirty = 1 WHERE id = :id AND isDeleted = 0")
     suspend fun markPersonDeleted(id: String, timestamp: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM people WHERE id = :id")
@@ -71,6 +74,12 @@ interface PersonDao {
 
     @Query("DELETE FROM people WHERE userId = :userId")
     suspend fun deleteAllPeopleForUser(userId: String)
+
+    @Query("DELETE FROM people WHERE isDeleted = 1 AND updatedAt < :cutoffTimestamp")
+    suspend fun purgeOldTombstones(cutoffTimestamp: Long): Int
+
+    @Query("DELETE FROM people WHERE isDeleted = 1 AND isDirty = 0 AND updatedAt < :cutoffTimestamp")
+    suspend fun purgeOldCleanTombstones(cutoffTimestamp: Long): Int
 
     @Query("UPDATE people SET isArchived = 1, updatedAt = :timestamp, isDirty = 1 WHERE id = :id")
     suspend fun archivePerson(id: String, timestamp: Long = System.currentTimeMillis())

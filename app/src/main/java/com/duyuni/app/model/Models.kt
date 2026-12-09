@@ -3,6 +3,7 @@ package com.duyuni.app.model
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.duyuni.app.data.DebtRepository
 import java.util.UUID
 
 enum class TransactionType {
@@ -94,7 +95,10 @@ data class TransactionWithRepayments(
     val computedStatus: DebtStatus,
     val dueState: DueState,
     val daysDiff: Long? = null
-)
+) {
+    val isOverpaid: Boolean
+        get() = totalRepaid > transaction.amount + DebtRepository.MONEY_EPSILON
+}
 
 data class CurrencyBalance(
     val currencyCode: String,

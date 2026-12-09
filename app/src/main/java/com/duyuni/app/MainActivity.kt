@@ -201,6 +201,7 @@ fun DainApp(
 
     val showRecordPayment by viewModel.showRecordPaymentDialog.collectAsState()
     val txForPayment by viewModel.transactionForPayment.collectAsState()
+    val isRecordPaymentOverpaid by viewModel.isRecordPaymentOverpaid.collectAsState()
     val isSavingRepayment by viewModel.isSavingRepayment.collectAsState()
 
     val showAuth by viewModel.showAuthDialog.collectAsState()
@@ -575,6 +576,7 @@ fun DainApp(
                                 transactionWithRepayments = txForPayment!!,
                                 currencyCode = txForPayment!!.transaction.currencyCode,
                                 isSaving = isSavingRepayment,
+                                isOverpaid = isRecordPaymentOverpaid,
                                 onDismiss = {
                                     viewModel.showRecordPaymentDialog.value = false
                                     viewModel.transactionForPayment.value = null

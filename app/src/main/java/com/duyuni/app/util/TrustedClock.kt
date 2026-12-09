@@ -9,6 +9,7 @@ object TrustedClock {
     private const val KEY_HAS_OFFSET = "has_server_clock_offset"
 
     const val MAX_CLOCK_SKEW_MS = 5L * 60L * 1000L // 5 minutes
+    const val MAX_CALIBRATION_RTT_MS = 5_000L // 5 seconds
 
     @Volatile
     internal var systemTimeProvider: () -> Long = { System.currentTimeMillis() }
@@ -30,9 +31,12 @@ object TrustedClock {
     fun updateFromServerTime(
         context: Context,
         serverTimeMs: Long,
-        localTimeMs: Long = systemTimeProvider()
+        localTimeMs: Long = systemTimeProvider(),
+        roundTripMs: Long = 0L
     ): Long {
-        if (serverTimeMs <= 0L) return getOffsetMs(context)
+        if (serverTimeMs <= 0L || roundTripMs < 0L || roundTripMs > MAX_CALIBRATION_RTT_MS) {
+            return getOffsetMs(context)
+        }
         val offset = serverTimeMs - localTimeMs
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

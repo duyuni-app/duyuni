@@ -19,43 +19,43 @@ import java.util.Locale
 class FormattersTest {
 
     @Test
-    fun sanitizeAndParse_commaDecimal_convertsToDotWithoutMultiplyingByTen() {
-        assertEquals("1.5", Formatters.sanitizeAmountInput("1,5"))
-        val parsed = Formatters.parseAmount("1,5")
+    fun amountInput_commaDecimal_convertsToDotWithoutMultiplyingByTen() {
+        assertEquals("1.5", AmountInput.normalize("1,5"))
+        val parsed = AmountInput.parse("1,5")
         assertNotNull(parsed)
         assertEquals(0, BigDecimal("1.5").compareTo(parsed))
     }
 
     @Test
-    fun sanitizeAndParse_arabicAndPersianNumerals_parseAccurately() {
-        assertEquals("123", Formatters.sanitizeAmountInput("١٢٣"))
-        assertEquals("123.45", Formatters.sanitizeAmountInput("١٢٣٫٤٥"))
-        assertEquals("123.45", Formatters.sanitizeAmountInput("١٢٣,٤٥"))
-        assertEquals("908.5", Formatters.sanitizeAmountInput("۹۰۸.۵"))
+    fun amountInput_arabicAndPersianNumerals_parseAccurately() {
+        assertEquals("123", AmountInput.normalize("١٢٣"))
+        assertEquals("123.45", AmountInput.normalize("١٢٣٫٤٥"))
+        assertEquals("123.45", AmountInput.normalize("١٢٣,٤٥"))
+        assertEquals("908.5", AmountInput.normalize("۹۰۸.۵"))
 
-        assertEquals(0, BigDecimal("123").compareTo(Formatters.parseAmount("١٢٣")))
-        assertEquals(0, BigDecimal("123.45").compareTo(Formatters.parseAmount("١٢٣٫٤٥")))
-        assertEquals(0, BigDecimal("123.45").compareTo(Formatters.parseAmount("١٢٣,٤٥")))
-        assertEquals(0, BigDecimal("908.5").compareTo(Formatters.parseAmount("۹۰۸,۵")))
+        assertEquals(0, BigDecimal("123").compareTo(AmountInput.parse("١٢٣")))
+        assertEquals(0, BigDecimal("123.45").compareTo(AmountInput.parse("١٢٣٫٤٥")))
+        assertEquals(0, BigDecimal("123.45").compareTo(AmountInput.parse("١٢٣,٤٥")))
+        assertEquals(0, BigDecimal("908.5").compareTo(AmountInput.parse("۹۰۸,۵")))
     }
 
     @Test
-    fun sanitizeAmountInput_enforcesSingleDecimalPointAndStripsNonNumeric() {
-        assertEquals("12.345", Formatters.sanitizeAmountInput("12.3.4,5"))
-        assertEquals("12.5", Formatters.sanitizeAmountInput("12.5,"))
-        assertEquals("500", Formatters.sanitizeAmountInput("-500abc"))
-        assertEquals("1234.56", Formatters.sanitizeAmountInput("1,234.56"))
-        assertEquals("1234.56", Formatters.sanitizeAmountInput("1.234,56"))
-        assertEquals("1234.56", Formatters.sanitizeAmountInput("١٬٢٣٤٫٥٦"))
+    fun amountInput_rejectsInvalidSeparatorsAndNonNumericCharacters() {
+        assertNull(AmountInput.normalize("12.3.4,5"))
+        assertNull(AmountInput.normalize("12.5,"))
+        assertNull(AmountInput.normalize("-500abc"))
+        assertNull(AmountInput.normalize("1,234.56"))
+        assertEquals("1234.56", AmountInput.normalize("1 234.56"))
+        assertEquals("1234.56", AmountInput.normalize("١٬٢٣٤٫٥٦"))
     }
 
     @Test
-    fun parseAmount_rejectsBlankAndStandaloneDot() {
-        assertNull(Formatters.parseAmount(""))
-        assertNull(Formatters.parseAmount("   "))
-        assertNull(Formatters.parseAmount("."))
-        assertNull(Formatters.parseAmount(","))
-        assertNull(Formatters.parseAmount("abc"))
+    fun amountInput_rejectsBlankAndStandaloneDot() {
+        assertNull(AmountInput.parse(""))
+        assertNull(AmountInput.parse("   "))
+        assertNull(AmountInput.parse("."))
+        assertNull(AmountInput.parse(","))
+        assertNull(AmountInput.parse("abc"))
     }
 
     @Test
@@ -251,5 +251,36 @@ class FormattersTest {
         } finally {
             Locale.setDefault(originalLocale)
         }
+    }
+
+    @Test
+    fun formatCurrency_isThreadSafeAcrossConcurrentThreads() {
+        val inputs = listOf(
+            0.5 to "0.5 DZD",
+            42.0 to "42 DZD",
+            1000.0 to "1,000 DZD",
+            1234.5 to "1,234.5 DZD",
+            999999.99 to "999,999.99 DZD"
+        )
+        val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        val futures = (0 until 8).map { threadIdx ->
+            pool.submit {
+                try {
+                    repeat(500) { iter ->
+                        val (value, expected) = inputs[(threadIdx + iter) % inputs.size]
+                        val actual = Formatters.formatDzd(value, "en")
+                        if (actual != expected) {
+                            throw AssertionError("Expected '$expected' but got '$actual'")
+                        }
+                    }
+                } catch (t: Throwable) {
+                    errors.add(t)
+                }
+            }
+        }
+        futures.forEach { it.get() }
+        pool.shutdown()
+        assertEquals(emptyList<Throwable>(), errors.toList())
     }
 }

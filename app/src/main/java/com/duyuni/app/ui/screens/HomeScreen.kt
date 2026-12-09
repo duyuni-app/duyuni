@@ -2,6 +2,7 @@ package com.duyuni.app.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import com.duyuni.app.data.DebtRepository
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -1211,8 +1212,8 @@ fun FinancialOverviewCard(
                 val single = summary.balancesByCurrency.firstOrNull()
                 val currCode = single?.currencyCode ?: "DZD"
                 val net = single?.netBalance ?: summary.netBalance
-                val isPositive = net > 0.001
-                val isNegative = net < -0.001
+                val isPositive = net > DebtRepository.MONEY_EPSILON
+                val isNegative = net < -DebtRepository.MONEY_EPSILON
 
                 val netDisplayColor = when {
                     isPositive -> positiveColor
@@ -1253,7 +1254,7 @@ fun FinancialOverviewCard(
                     textAlign = TextAlign.Center
                 )
             } else {
-                val nonZeroBalances = summary.balancesByCurrency.filter { abs(it.netBalance) > 0.0001 }
+                val nonZeroBalances = summary.balancesByCurrency.filter { abs(it.netBalance) > DebtRepository.MONEY_EPSILON }
                 if (nonZeroBalances.isEmpty()) {
                     Text(
                         text = Formatters.maskIfHidden(Formatters.formatCurrency(0.0, "DZD"), isBalancesHidden),
@@ -1279,8 +1280,8 @@ fun FinancialOverviewCard(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         nonZeroBalances.forEach { bal ->
-                            val isPos = bal.netBalance > 0.001
-                            val isNeg = bal.netBalance < -0.001
+                            val isPos = bal.netBalance > DebtRepository.MONEY_EPSILON
+                            val isNeg = bal.netBalance < -DebtRepository.MONEY_EPSILON
                             val color = when {
                                 isPos -> positiveColor
                                 isNeg -> negativeColor
@@ -1354,7 +1355,7 @@ fun FinancialOverviewCard(
                             color = positiveColor
                         )
                     } else {
-                        val owedList = summary.balancesByCurrency.filter { it.totalOwedToUser > 0.0001 }
+                        val owedList = summary.balancesByCurrency.filter { it.totalOwedToUser > DebtRepository.MONEY_EPSILON }
                         if (owedList.isEmpty()) {
                             Text(
                                 text = Formatters.maskIfHidden(Formatters.formatCurrency(0.0, "DZD"), isBalancesHidden),
@@ -1436,7 +1437,7 @@ fun FinancialOverviewCard(
                             color = negativeColor
                         )
                     } else {
-                        val owesList = summary.balancesByCurrency.filter { it.totalUserOwes > 0.0001 }
+                        val owesList = summary.balancesByCurrency.filter { it.totalUserOwes > DebtRepository.MONEY_EPSILON }
                         if (owesList.isEmpty()) {
                             Text(
                                 text = Formatters.maskIfHidden(Formatters.formatCurrency(0.0, "DZD"), isBalancesHidden),
@@ -1773,8 +1774,8 @@ fun PersonCard(
     val singleBal = personWithBalance.balancesByCurrency.firstOrNull()
     val singleCurrCode = singleBal?.currencyCode ?: "DZD"
     val net = singleBal?.netBalance ?: personWithBalance.netBalance
-    val isPositive = net > 0.001
-    val isNegative = net < -0.001
+    val isPositive = net > DebtRepository.MONEY_EPSILON
+    val isNegative = net < -DebtRepository.MONEY_EPSILON
 
     Card(
         modifier = Modifier
@@ -1918,7 +1919,7 @@ fun PersonCard(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             } else {
-                                val nonZeroBalances = personWithBalance.balancesByCurrency.filter { abs(it.netBalance) > 0.0001 }
+                                val nonZeroBalances = personWithBalance.balancesByCurrency.filter { abs(it.netBalance) > DebtRepository.MONEY_EPSILON }
                                 if (nonZeroBalances.isEmpty()) {
                                     Text(
                                         text = Formatters.maskIfHidden(Formatters.formatCurrency(0.0, "DZD"), isBalancesHidden),
@@ -1936,8 +1937,8 @@ fun PersonCard(
                                 } else {
                                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         nonZeroBalances.forEach { bal ->
-                                            val isPos = bal.netBalance > 0.001
-                                            val isNeg = bal.netBalance < -0.001
+                                            val isPos = bal.netBalance > DebtRepository.MONEY_EPSILON
+                                            val isNeg = bal.netBalance < -DebtRepository.MONEY_EPSILON
                                             val raw = when {
                                                 isPos -> "+ ${Formatters.formatCurrency(bal.netBalance, bal.currencyCode)}"
                                                 isNeg -> "- ${Formatters.formatCurrency(abs(bal.netBalance), bal.currencyCode)}"

@@ -16,6 +16,7 @@ import com.duyuni.app.notifications.ReminderScheduler
 import com.duyuni.app.util.Formatters
 import com.duyuni.app.util.TrustedClock
 import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,6 +47,11 @@ class DebtRepository(
                 try {
                     // If user is logged into Firebase, syncUserData will push/pull
                     syncManager.syncUserData(userId, isLocalOnly = false)
+                    if (syncManager.syncState.value.status == SyncStatus.SYNCED) {
+                        purgeOldTombstones()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {}
             }
         }
@@ -66,7 +72,7 @@ class DebtRepository(
                     val txRepayments = repaymentsByTx[tx.id] ?: emptyList()
                     val totalRepaid = txRepayments.sumOf { it.amount }
                     val remaining = maxOf(0.0, tx.amount - totalRepaid)
-                    val isPaid = remaining <= 0.0001
+                    val isPaid = remaining <= MONEY_EPSILON
                     val computedStatus = when {
                         isPaid -> DebtStatus.PAID
                         totalRepaid > 0 -> DebtStatus.PARTIALLY_PAID
@@ -251,22 +257,33 @@ class DebtRepository(
         return Result.success(person)
     }
 
-    suspend fun updatePerson(person: Person, userId: String): Result<Unit> {
+    suspend fun updatePerson(person: Person, userId: String): Result<Unit> = writeMutex.withLock {
         if (person.firstName.isBlank()) {
-            return Result.failure(IllegalArgumentException("First name cannot be empty."))
+            return@withLock Result.failure(IllegalArgumentException("First name cannot be empty."))
         }
         val normalizedPhone = Formatters.normalizePhoneNumber(person.phoneNumber)
-        val updated = person.copy(
-            firstName = person.firstName.trim(),
-            lastName = person.lastName.trim(),
-            phoneNumber = normalizedPhone,
-            notes = person.notes.trim(),
-            updatedAt = TrustedClock.now(context),
-            isDirty = true
-        )
-        personDao.updatePerson(updated)
-        triggerSync(userId)
-        return Result.success(Unit)
+        val result = appDb.withTransaction {
+            val existing = personDao.getPersonByIdDirect(person.id)
+            if (existing == null || existing.isDeleted || existing.userId != userId) {
+                return@withTransaction Result.failure<Unit>(
+                    IllegalStateException("Record no longer exists.")
+                )
+            }
+            val updated = existing.copy(
+                firstName = person.firstName.trim(),
+                lastName = person.lastName.trim(),
+                phoneNumber = normalizedPhone,
+                notes = person.notes.trim(),
+                updatedAt = TrustedClock.now(context),
+                isDirty = true
+            )
+            personDao.updatePerson(updated)
+            Result.success(Unit)
+        }
+        if (result.isSuccess) {
+            triggerSync(userId)
+        }
+        result
     }
 
     suspend fun deletePerson(personId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -286,6 +303,8 @@ class DebtRepository(
             }
             triggerSync(userId)
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("DebtRepository", "Error deleting customer $personId: ${e.message}", e)
             Result.failure(e)
@@ -312,6 +331,8 @@ class DebtRepository(
             }
             triggerSync(userId)
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("DebtRepository", "Error deleting customers: ${e.message}", e)
             Result.failure(e)
@@ -323,6 +344,8 @@ class DebtRepository(
             personDao.archivePerson(personId, TrustedClock.now(context))
             triggerSync(userId)
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("DebtRepository", "Error archiving customer $personId: ${e.message}", e)
             Result.failure(e)
@@ -334,6 +357,8 @@ class DebtRepository(
             personDao.restorePerson(personId, TrustedClock.now(context))
             triggerSync(userId)
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("DebtRepository", "Error restoring customer $personId: ${e.message}", e)
             Result.failure(e)
@@ -346,6 +371,8 @@ class DebtRepository(
             personDao.archivePeople(personIds, TrustedClock.now(context))
             triggerSync(userId)
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("DebtRepository", "Error archiving customers: ${e.message}", e)
             Result.failure(e)
@@ -358,6 +385,8 @@ class DebtRepository(
             personDao.restorePeople(personIds, TrustedClock.now(context))
             triggerSync(userId)
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("DebtRepository", "Error restoring customers: ${e.message}", e)
             Result.failure(e)
@@ -421,27 +450,31 @@ class DebtRepository(
         }
 
         val txResult = appDb.withTransaction {
-            val existingTx = txDao.getTransactionsListDirect(userId)
-                .find { it.id == transaction.id }
+            val existingTx = txDao.getTransactionByIdDirect(transaction.id)
+            if (existingTx == null || existingTx.isDeleted || existingTx.userId != userId) {
+                return@withTransaction Result.failure<DebtTransaction>(
+                    IllegalStateException("Record no longer exists.")
+                )
+            }
             val existingRepayments = repaymentDao.getRepaymentsListDirect(userId)
                 .filter { it.transactionId == transaction.id }
             val alreadyRepaid = existingRepayments.sumOf { it.amount }
 
-            if (transaction.amount + 0.0001 < alreadyRepaid) {
+            if (transaction.amount + MONEY_EPSILON < alreadyRepaid) {
                 return@withTransaction Result.failure<DebtTransaction>(
                     IllegalArgumentException("Amount cannot be less than already repaid amount.")
                 )
             }
 
-            val remaining = transaction.amount - alreadyRepaid
+            val remaining = maxOf(0.0, transaction.amount - alreadyRepaid)
             val newStatus = when {
-                remaining <= 0.0001 -> DebtStatus.PAID
+                remaining <= MONEY_EPSILON -> DebtStatus.PAID
                 alreadyRepaid > 0.0 -> DebtStatus.PARTIALLY_PAID
                 else -> DebtStatus.ACTIVE
             }
 
             val now = TrustedClock.now(context)
-            val personChanged = existingTx != null && existingTx.personId != transaction.personId
+            val personChanged = existingTx.personId != transaction.personId
             val hasMismatchedRepaymentPerson = existingRepayments.any { it.personId != transaction.personId }
             if (personChanged || hasMismatchedRepaymentPerson) {
                 repaymentDao.updatePersonForTransactionRepayments(
@@ -452,7 +485,15 @@ class DebtRepository(
                 )
             }
 
-            val updated = transaction.copy(
+            val updated = existingTx.copy(
+                personId = transaction.personId,
+                type = transaction.type,
+                amount = transaction.amount,
+                transactionDate = transaction.transactionDate,
+                dueDate = transaction.dueDate,
+                reminderDaysBefore = transaction.reminderDaysBefore,
+                note = transaction.note.trim(),
+                currencyCode = transaction.currencyCode,
                 status = newStatus,
                 updatedAt = now,
                 isDirty = true
@@ -488,6 +529,8 @@ class DebtRepository(
             }
             triggerSync(userId)
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("DebtRepository", "Error deleting transaction $transactionId: ${e.message}", e)
             Result.failure(e)
@@ -516,9 +559,9 @@ class DebtRepository(
             val existingRepayments = repaymentDao.getRepaymentsListDirect(userId)
                 .filter { it.transactionId == transactionId }
             val alreadyRepaid = existingRepayments.sumOf { it.amount }
-            val remaining = tx.amount - alreadyRepaid
+            val remaining = maxOf(0.0, tx.amount - alreadyRepaid)
 
-            if (amount > (remaining + 0.001)) {
+            if (remaining <= MONEY_EPSILON || amount > (remaining + MONEY_EPSILON)) {
                 return@withTransaction Result.failure<Pair<Repayment, Boolean>>(
                     IllegalArgumentException("Repayment amount cannot exceed remaining balance of ${Formatters.formatCurrency(remaining, tx.currencyCode)}.")
                 )
@@ -539,7 +582,7 @@ class DebtRepository(
             repaymentDao.insertRepayment(repayment)
 
             val newTotalRepaid = alreadyRepaid + amount
-            val isPaid = (tx.amount - newTotalRepaid) <= 0.0001
+            val isPaid = (tx.amount - newTotalRepaid) <= MONEY_EPSILON
             val newStatus = if (isPaid) DebtStatus.PAID else DebtStatus.PARTIALLY_PAID
 
             val updatedTx = tx.copy(
@@ -582,12 +625,39 @@ class DebtRepository(
 
     suspend fun deleteAllUserData(userId: String) = withContext(Dispatchers.IO) {
         cancelAllRemindersForUser(userId)
-        repaymentDao.deleteAllRepaymentsForUser(userId)
-        txDao.deleteAllTransactionsForUser(userId)
-        personDao.deleteAllPeopleForUser(userId)
+        appDb.withTransaction {
+            repaymentDao.deleteAllRepaymentsForUser(userId)
+            txDao.deleteAllTransactionsForUser(userId)
+            personDao.deleteAllPeopleForUser(userId)
+        }
+    }
+
+    suspend fun purgeOldTombstones(
+        onlyClean: Boolean = false,
+        retentionMillis: Long = TOMBSTONE_RETENTION_MS
+    ): Int = withContext(Dispatchers.IO) {
+        val cutoff = TrustedClock.now(context) - retentionMillis
+        appDb.withTransaction {
+            if (onlyClean) {
+                val purgedRepayments = repaymentDao.purgeOldCleanTombstones(cutoff)
+                val purgedTransactions = txDao.purgeOldCleanTombstones(cutoff)
+                val purgedPeople = personDao.purgeOldCleanTombstones(cutoff)
+                purgedRepayments + purgedTransactions + purgedPeople
+            } else {
+                val purgedRepayments = repaymentDao.purgeOldTombstones(cutoff)
+                val purgedTransactions = txDao.purgeOldTombstones(cutoff)
+                val purgedPeople = personDao.purgeOldTombstones(cutoff)
+                purgedRepayments + purgedTransactions + purgedPeople
+            }
+        }
     }
 
     fun triggerSync(userId: String) {
         syncTriggerChannel.trySend(userId)
+    }
+
+    companion object {
+        const val MONEY_EPSILON = 0.0001
+        const val TOMBSTONE_RETENTION_MS = 90L * 24L * 60L * 60L * 1000L
     }
 }

@@ -22,6 +22,12 @@ interface TransactionDao {
     @Query("SELECT * FROM debt_transactions WHERE userId = :userId AND isDeleted = 0")
     suspend fun getTransactionsListDirect(userId: String): List<DebtTransaction>
 
+    @Query("SELECT * FROM debt_transactions WHERE userId = :userId AND id IN (:ids) AND isDeleted = 0")
+    suspend fun getTransactionsByIdsDirect(userId: String, ids: List<String>): List<DebtTransaction>
+
+    @Query("SELECT * FROM debt_transactions WHERE userId = :userId AND id IN (:ids)")
+    suspend fun getTransactionsByIdsIncludingDeletedDirect(userId: String, ids: List<String>): List<DebtTransaction>
+
     @Query("SELECT * FROM debt_transactions WHERE id = :id LIMIT 1")
     suspend fun getTransactionByIdDirect(id: String): DebtTransaction?
 
@@ -90,4 +96,10 @@ interface TransactionDao {
 
     @Query("DELETE FROM debt_transactions WHERE userId = :userId")
     suspend fun deleteAllTransactionsForUser(userId: String)
+
+    @Query("DELETE FROM debt_transactions WHERE isDeleted = 1 AND updatedAt < :cutoffTimestamp")
+    suspend fun purgeOldTombstones(cutoffTimestamp: Long): Int
+
+    @Query("DELETE FROM debt_transactions WHERE isDeleted = 1 AND isDirty = 0 AND updatedAt < :cutoffTimestamp")
+    suspend fun purgeOldCleanTombstones(cutoffTimestamp: Long): Int
 }

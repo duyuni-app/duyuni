@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -132,6 +133,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             updateManager.checkForUpdate()
+        }
+        viewModelScope.launch {
+            try {
+                repository.purgeOldTombstones(onlyClean = currentSession.value?.userId != "guest")
+            } catch (_: Exception) {}
         }
     }
 
@@ -352,6 +358,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     var showRecordPaymentDialog = MutableStateFlow(false)
     var transactionForPayment = MutableStateFlow<TransactionWithRepayments?>(null)
+    val isRecordPaymentOverpaid: StateFlow<Boolean> = transactionForPayment
+        .map { it?.isOverpaid == true }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = false
+        )
 
     private val _isSavingTransaction = MutableStateFlow(false)
     val isSavingTransaction: StateFlow<Boolean> = _isSavingTransaction.asStateFlow()
@@ -414,7 +427,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openRecordPayment(txWithRepayments: TransactionWithRepayments) {
         if (checkGuestProtectedAction()) return
-        transactionForPayment.value = txWithRepayments
+        transactionForPayment.value = txWithRepayments.copy(
+            remainingAmount = maxOf(0.0, txWithRepayments.remainingAmount)
+        )
         showRecordPaymentDialog.value = true
     }
 
@@ -688,6 +703,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val state = syncManager.syncState.value
             when {
                 state.status == SyncStatus.SYNCED -> {
+                    repository.purgeOldTombstones()
                     _snackbarEvent.emit(curStrings().successSyncComplete)
                 }
                 state.message is SyncMessage.DeferredTimeout -> {
