@@ -39,8 +39,15 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Verify google-services.json and Gradle config
+        run: |
+          test -f app/google-services.json && echo "google-services.json exists" || (echo "MISSING google-services.json" && exit 1)
+          ./gradlew --version
+          echo "=== gradle.properties ==="
+          cat gradle.properties
+
       - name: Run Unit Tests
-        run: ./gradlew :app:testDebugUnitTest --no-configuration-cache --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --refresh-dependencies --no-configuration-cache --stacktrace
 
       - name: Print Unit Test Failures
         if: failure()
