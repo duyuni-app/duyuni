@@ -29,12 +29,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.duyuni.app.ui.MainViewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.duyuni.app.ui.components.GoogleLogo
+import com.duyuni.app.util.DialogMessageKey
 import com.duyuni.app.util.LocalStrings
 import kotlinx.coroutines.launch
 
@@ -54,9 +57,13 @@ import kotlinx.coroutines.launch
 fun AppLockRecoveryDialog(
     isGoogleUser: Boolean,
     onDismiss: () -> Unit,
-    onVerifyPassword: suspend (String) -> Result<Unit>,
-    onVerifyGoogle: suspend (Context) -> Result<Unit>,
-    onSuccess: () -> Unit
+    onVerifyPassword: suspend (String) -> Result<Unit> = { Result.success(Unit) },
+    onVerifyGoogle: suspend (Context) -> Result<Unit> = { Result.success(Unit) },
+    onSuccess: () -> Unit,
+    externalState: MainViewModel.AccountMutationState? = null,
+    onSubmitVerifyPassword: ((String) -> Unit)? = null,
+    onSubmitVerifyGoogle: (() -> Unit)? = null,
+    onResetExternalState: (() -> Unit)? = null
 ) {
     val strings = LocalStrings.current
     val context = LocalContext.current
@@ -64,8 +71,28 @@ fun AppLockRecoveryDialog(
 
     var password by remember { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var localLoading by remember { mutableStateOf(false) }
+    var localErrorKey by rememberSaveable { mutableStateOf<DialogMessageKey?>(null) }
+    var localErrorThrowable by remember { mutableStateOf<Throwable?>(null) }
+
+    val resolvedLocalError = when {
+        localErrorThrowable != null -> com.duyuni.app.util.AuthErrorResolver.resolve(
+            localErrorThrowable,
+            strings,
+            localErrorKey?.resolve(strings) ?: strings.appLockRecoveryFailed
+        )
+        localErrorKey != null -> localErrorKey!!.resolve(strings)
+        else -> null
+    }
+    val isLoading = externalState?.isLoading ?: localLoading
+    val errorMessage = resolvedLocalError ?: externalState?.errorMessage
+
+    LaunchedEffect(externalState?.isCompleted) {
+        if (externalState?.isCompleted == true) {
+            onResetExternalState?.invoke()
+            onSuccess()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = {
@@ -117,19 +144,21 @@ fun AppLockRecoveryDialog(
                     Button(
                         onClick = {
                             if (!isLoading) {
-                                isLoading = true
-                                errorMessage = null
-                                scope.launch {
-                                    val result = onVerifyGoogle(context)
-                                    isLoading = false
-                                    if (result.isSuccess) {
-                                        onSuccess()
-                                    } else {
-                                        errorMessage = com.duyuni.app.util.AuthErrorResolver.resolve(
-                                            result.exceptionOrNull(),
-                                            strings,
-                                            strings.appLockRecoveryFailed
-                                        )
+                                localErrorKey = null
+                                localErrorThrowable = null
+                                if (onSubmitVerifyGoogle != null) {
+                                    onSubmitVerifyGoogle()
+                                } else {
+                                    localLoading = true
+                                    scope.launch {
+                                        val result = onVerifyGoogle(context)
+                                        localLoading = false
+                                        if (result.isSuccess) {
+                                            onSuccess()
+                                        } else {
+                                            localErrorKey = DialogMessageKey.APP_LOCK_RECOVERY_FAILED
+                                            localErrorThrowable = result.exceptionOrNull()
+                                        }
                                     }
                                 }
                             }
@@ -167,7 +196,9 @@ fun AppLockRecoveryDialog(
                         value = password,
                         onValueChange = {
                             password = it
-                            errorMessage = null
+                            localErrorKey = null
+                            localErrorThrowable = null
+                            if (externalState?.errorMessage != null) onResetExternalState?.invoke()
                         },
                         label = { Text(strings.passwordLabel) },
                         singleLine = true,
@@ -179,19 +210,21 @@ fun AppLockRecoveryDialog(
                         keyboardActions = KeyboardActions(
                             onDone = {
                                 if (password.isNotBlank() && !isLoading) {
-                                    isLoading = true
-                                    errorMessage = null
-                                    scope.launch {
-                                        val result = onVerifyPassword(password)
-                                        isLoading = false
-                                        if (result.isSuccess) {
-                                            onSuccess()
-                                        } else {
-                                            errorMessage = com.duyuni.app.util.AuthErrorResolver.resolve(
-                                                result.exceptionOrNull(),
-                                                strings,
-                                                strings.appLockRecoveryFailed
-                                            )
+                                    localErrorKey = null
+                                    localErrorThrowable = null
+                                    if (onSubmitVerifyPassword != null) {
+                                        onSubmitVerifyPassword(password)
+                                    } else {
+                                        localLoading = true
+                                        scope.launch {
+                                            val result = onVerifyPassword(password)
+                                            localLoading = false
+                                            if (result.isSuccess) {
+                                                onSuccess()
+                                            } else {
+                                                localErrorKey = DialogMessageKey.APP_LOCK_RECOVERY_FAILED
+                                                localErrorThrowable = result.exceptionOrNull()
+                                            }
                                         }
                                     }
                                 }
@@ -213,19 +246,21 @@ fun AppLockRecoveryDialog(
                     Button(
                         onClick = {
                             if (password.isNotBlank() && !isLoading) {
-                                isLoading = true
-                                errorMessage = null
-                                scope.launch {
-                                    val result = onVerifyPassword(password)
-                                    isLoading = false
-                                    if (result.isSuccess) {
-                                        onSuccess()
-                                    } else {
-                                        errorMessage = com.duyuni.app.util.AuthErrorResolver.resolve(
-                                            result.exceptionOrNull(),
-                                            strings,
-                                            strings.appLockRecoveryFailed
-                                        )
+                                localErrorKey = null
+                                localErrorThrowable = null
+                                if (onSubmitVerifyPassword != null) {
+                                    onSubmitVerifyPassword(password)
+                                } else {
+                                    localLoading = true
+                                    scope.launch {
+                                        val result = onVerifyPassword(password)
+                                        localLoading = false
+                                        if (result.isSuccess) {
+                                            onSuccess()
+                                        } else {
+                                            localErrorKey = DialogMessageKey.APP_LOCK_RECOVERY_FAILED
+                                            localErrorThrowable = result.exceptionOrNull()
+                                        }
                                     }
                                 }
                             }

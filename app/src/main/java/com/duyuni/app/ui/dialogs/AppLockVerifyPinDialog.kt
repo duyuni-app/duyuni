@@ -27,8 +27,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,19 +39,47 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import com.duyuni.app.util.DialogMessageKey
 import com.duyuni.app.util.LocalStrings
 
 @Composable
 fun AppLockVerifyPinDialog(
     title: String,
     subtitle: String,
-    verify: (String) -> Boolean,
+    verify: suspend (String) -> Boolean,
     onDismiss: () -> Unit,
     onVerified: () -> Unit
 ) {
     val strings = LocalStrings.current
+    val scope = rememberCoroutineScope()
     var enteredPin by remember { mutableStateOf("") }
-    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var isVerifying by remember { mutableStateOf(false) }
+    var errorKey by rememberSaveable { mutableStateOf<DialogMessageKey?>(null) }
+    val errorMessage = errorKey?.resolve(strings)
+
+    val handleDigit: (String) -> Unit = { digit ->
+        if (!isVerifying && enteredPin.length < 4) {
+            errorKey = null
+            val next = enteredPin + digit
+            enteredPin = next
+            if (next.length == 4) {
+                isVerifying = true
+                scope.launch {
+                    val ok = try {
+                        verify(next)
+                    } finally {
+                        isVerifying = false
+                    }
+                    if (ok) {
+                        onVerified()
+                    } else {
+                        errorKey = DialogMessageKey.PIN_WRONG
+                        enteredPin = ""
+                    }
+                }
+            }
+        }
+    }
 
     AlertDialog(
         onDismissRequest = { /* Blocked by properties */ },
@@ -139,23 +169,7 @@ fun AppLockVerifyPinDialog(
                                 KeypadCell(
                                     text = digit,
                                     testTag = "verify_pin_digit_$digit",
-                                    onClick = {
-                                        if (enteredPin.length < 4) {
-                                            errorMessage = null
-                                            val next = enteredPin + digit
-                                            if (next.length == 4) {
-                                                val ok = verify(next)
-                                                if (ok) {
-                                                    onVerified()
-                                                } else {
-                                                    errorMessage = strings.appLockPinWrong
-                                                    enteredPin = ""
-                                                }
-                                            } else {
-                                                enteredPin = next
-                                            }
-                                        }
-                                    }
+                                    onClick = { handleDigit(digit) }
                                 )
                             }
                         }
@@ -171,33 +185,17 @@ fun AppLockVerifyPinDialog(
                         KeypadCell(
                             text = "0",
                             testTag = "verify_pin_digit_0",
-                            onClick = {
-                                if (enteredPin.length < 4) {
-                                    errorMessage = null
-                                    val next = enteredPin + "0"
-                                    if (next.length == 4) {
-                                        val ok = verify(next)
-                                        if (ok) {
-                                            onVerified()
-                                        } else {
-                                            errorMessage = strings.appLockPinWrong
-                                            enteredPin = ""
-                                        }
-                                    } else {
-                                        enteredPin = next
-                                    }
-                                }
-                            }
+                            onClick = { handleDigit("0") }
                         )
 
                         Surface(
                             modifier = Modifier
                                 .size(width = 64.dp, height = 52.dp)
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable(enabled = enteredPin.isNotEmpty()) {
-                                    if (enteredPin.isNotEmpty()) {
+                                .clickable(enabled = enteredPin.isNotEmpty() && !isVerifying) {
+                                    if (enteredPin.isNotEmpty() && !isVerifying) {
                                         enteredPin = enteredPin.dropLast(1)
-                                        errorMessage = null
+                                        errorKey = null
                                     }
                                 }
                                 .testTag("verify_pin_backspace"),

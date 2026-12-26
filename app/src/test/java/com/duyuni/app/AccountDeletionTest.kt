@@ -713,6 +713,10 @@ class AccountDeletionTest {
                 UserSession(userId = uid, email = "alarm@duyuni.com", displayName = "Alarm User", isLocalOnly = false, isEmailVerified = true)
             )
             authManager.signOut()
+            val deadline = System.currentTimeMillis() + 2_000L
+            while (shadowAlarmManager.scheduledAlarms.isNotEmpty() && System.currentTimeMillis() < deadline) {
+                kotlinx.coroutines.delay(10L)
+            }
             assertEquals("signOut must cancel user reminder alarms", 0, shadowAlarmManager.scheduledAlarms.size)
 
             // Re-arm and verify DebtRepository.deleteAllUserData also cancels alarms

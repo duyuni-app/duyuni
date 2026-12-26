@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.duyuni.app.data.AppLockManager
 import com.duyuni.app.data.AppLockStore
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -48,7 +49,7 @@ class AppLockManagerTest {
     }
 
     @Test
-    fun whenEnabledAndElapsedLessThan60sStaysUnlocked() {
+    fun whenEnabledAndElapsedLessThan60sStaysUnlocked() = runBlocking {
         store.setPin("1234")
         assertTrue(store.isEnabled())
 
@@ -64,7 +65,7 @@ class AppLockManagerTest {
     }
 
     @Test
-    fun whenEnabledAndElapsedAtLeast60sLocks() {
+    fun whenEnabledAndElapsedAtLeast60sLocks() = runBlocking {
         store.setPin("1234")
         assertTrue(store.isEnabled())
 
@@ -80,7 +81,7 @@ class AppLockManagerTest {
     }
 
     @Test
-    fun guestSessionForcesDisableAndKeepsUnlocked() {
+    fun guestSessionForcesDisableAndKeepsUnlocked() = runBlocking {
         store.setPin("1234")
         assertTrue(store.isEnabled())
 
@@ -95,7 +96,7 @@ class AppLockManagerTest {
     }
 
     @Test
-    fun unlockClearsFailedAttemptsAndSetsIsLockedFalse() {
+    fun unlockClearsFailedAttemptsAndSetsIsLockedFalse() = runBlocking {
         store.setPin("1234")
         store.recordFailedAttempt()
         store.recordFailedAttempt()
@@ -118,7 +119,7 @@ class AppLockManagerTest {
     }
 
     @Test
-    fun disableForGuestDisablesStoreAndUnlocks() {
+    fun disableForGuestDisablesStoreAndUnlocks() = runBlocking {
         store.setPin("9999")
         manager.lockNow()
         assertTrue(manager.isLocked.value)
@@ -140,7 +141,7 @@ class AppLockManagerTest {
     }
 
     @Test
-    fun persistedLockStateSurvivesNewManagerInstanceAndShortResume() {
+    fun persistedLockStateSurvivesNewManagerInstanceAndShortResume() = runBlocking {
         store.setPin("1234")
         manager.lockNow()
         assertTrue(store.isLocked())
@@ -156,7 +157,7 @@ class AppLockManagerTest {
     }
 
     @Test
-    fun coldStartWhenEnabledAlwaysStartsLockedEvenWithin60Seconds() {
+    fun coldStartWhenEnabledAlwaysStartsLockedEvenWithin60Seconds() = runBlocking {
         store.setPin("1234")
         manager.unlock()
         assertFalse(store.isLocked())
@@ -174,7 +175,7 @@ class AppLockManagerTest {
     }
 
     @Test
-    fun clockRollbackLocksOnForeground() {
+    fun clockRollbackLocksOnForeground() = runBlocking {
         store.setPin("1234")
         manager.unlock()
         manager.onAppBackgrounded()
@@ -188,7 +189,7 @@ class AppLockManagerTest {
     }
 
     @Test
-    fun unlockClearsPersistedLockStateSoWarmResumeWorks() {
+    fun unlockClearsPersistedLockStateSoWarmResumeWorks() = runBlocking {
         store.setPin("1234")
         manager.lockNow()
         assertTrue(store.isLocked())
@@ -209,7 +210,7 @@ class AppLockManagerTest {
     }
 
     @Test
-    fun deviceRebootLocksEvenIfElapsedRealtimeIsSmall() {
+    fun deviceRebootLocksEvenIfElapsedRealtimeIsSmall() = runBlocking {
         store.setPin("1234")
         manager.unlock()
 
@@ -230,7 +231,7 @@ class AppLockManagerTest {
     }
 
     @Test
-    fun setPinAndDisableResetBackgroundTimestampAndBootCount() {
+    fun setPinAndDisableResetBackgroundTimestampAndBootCount() = runBlocking {
         store.setPin("1234")
         manager.onAppBackgrounded()
         assertTrue(store.getLastBackgroundTimestamp() > 0L)

@@ -41,6 +41,7 @@ class MainViewModelSyncRetryTest {
 
     private class FakeSyncTransport : SyncTransport {
         var shouldFailPush = false
+        var fetchException: Exception? = null
         var fetchCalls = 0
         var pushPeopleCalls = 0
 
@@ -49,6 +50,7 @@ class MainViewModelSyncRetryTest {
             sinceServerTimeMs: Long
         ): RemoteFetchResult<Person> {
             fetchCalls++
+            fetchException?.let { throw it }
             return RemoteFetchResult(emptyList(), 1000L)
         }
 
@@ -87,6 +89,7 @@ class MainViewModelSyncRetryTest {
         app.syncManager.testTransport = fakeTransport
 
         viewModel = MainViewModel(app)
+        viewModel.connectivityDebounceMs = 50L
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
     }
 
@@ -190,21 +193,24 @@ class MainViewModelSyncRetryTest {
         assertTrue(viewModel.syncState.value.message is SyncMessage.DeferredTimeout)
 
         fakeTransport.shouldFailPush = false
-        val eventsDeferred = async(Dispatchers.Unconfined) {
-            viewModel.snackbarEvent.take(1).toList()
+        val emittedSnackbars = mutableListOf<String>()
+        val collectJob = async(Dispatchers.Unconfined) {
+            viewModel.snackbarEvent.collect { emittedSnackbars.add(it) }
         }
 
         viewModel.onConnectivityRestored()
         val secondDeadline = System.currentTimeMillis() + 5000L
-        while (System.currentTimeMillis() < secondDeadline && !eventsDeferred.isCompleted) {
+        while (System.currentTimeMillis() < secondDeadline && viewModel.syncState.value.status != SyncStatus.SYNCED) {
             ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
             kotlinx.coroutines.delay(25)
         }
+        // Allow any trailing emissions to settle
+        kotlinx.coroutines.delay(100)
+        collectJob.cancel()
 
-        val events = withTimeout(2000L) { eventsDeferred.await() }
         assertEquals(SyncStatus.SYNCED, viewModel.syncState.value.status)
         assertEquals(SyncMessage.Synced, viewModel.syncState.value.message)
-        assertEquals(listOf(AppStringsProvider.English.successSyncComplete), events)
+        assertTrue("Expected silent background retry without snackbar, got: $emittedSnackbars", emittedSnackbars.isEmpty())
 
         app.database.personDao().hardDeletePerson("p_connectivity_retry")
     }
@@ -216,7 +222,109 @@ class MainViewModelSyncRetryTest {
 
         viewModel.onConnectivityRestored()
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
-        kotlinx.coroutines.delay(100)
+        kotlinx.coroutines.delay(150)
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+
+        assertEquals(callsBefore, fakeTransport.fetchCalls)
+    }
+
+    @Test
+    fun connectivityRestored_skipsSyncWhenAppIsLocked(): Unit = runBlocking {
+        val session = UserSession(
+            userId = "uid_retry_test",
+            email = "retry@example.com",
+            displayName = "Retry User",
+            isLocalOnly = false,
+            isEmailVerified = true
+        )
+        app.authManager.setSessionForTesting(session)
+        fakeTransport.fetchException = java.io.IOException("Offline")
+        viewModel.syncNow()
+        val errDeadline = System.currentTimeMillis() + 5000L
+        while (System.currentTimeMillis() < errDeadline && viewModel.syncState.value.status != SyncStatus.ERROR) {
+            ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+            kotlinx.coroutines.delay(25)
+        }
+        assertEquals(SyncStatus.ERROR, viewModel.syncState.value.status)
+        assertTrue((viewModel.syncState.value.message as? SyncMessage.Error)?.isRetryable == true)
+
+        app.appLockManager.lockNow()
+        val callsBefore = fakeTransport.fetchCalls
+        fakeTransport.fetchException = null
+
+        viewModel.onConnectivityRestored()
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+        kotlinx.coroutines.delay(150)
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+
+        assertEquals(callsBefore, fakeTransport.fetchCalls)
+        app.appLockManager.disableForGuest()
+    }
+
+    @Test
+    fun connectivityRestored_debouncesDuplicateCallbacksAndRetriesRetryableError(): Unit = runBlocking {
+        val session = UserSession(
+            userId = "uid_retry_test",
+            email = "retry@example.com",
+            displayName = "Retry User",
+            isLocalOnly = false,
+            isEmailVerified = true
+        )
+        app.authManager.setSessionForTesting(session)
+        app.appLockManager.disableForGuest()
+
+        fakeTransport.fetchException = java.io.IOException("Transient network drop")
+        viewModel.syncNow()
+        val errDeadline = System.currentTimeMillis() + 5000L
+        while (System.currentTimeMillis() < errDeadline && viewModel.syncState.value.status != SyncStatus.ERROR) {
+            ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+            kotlinx.coroutines.delay(25)
+        }
+        assertTrue((viewModel.syncState.value.message as? SyncMessage.Error)?.isRetryable == true)
+
+        fakeTransport.fetchException = null
+        val callsBefore = fakeTransport.fetchCalls
+
+        viewModel.onConnectivityRestored()
+        viewModel.onConnectivityRestored()
+        val okDeadline = System.currentTimeMillis() + 5000L
+        while (System.currentTimeMillis() < okDeadline && viewModel.syncState.value.status != SyncStatus.SYNCED) {
+            ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+            kotlinx.coroutines.delay(25)
+        }
+        kotlinx.coroutines.delay(150)
+
+        assertEquals(SyncStatus.SYNCED, viewModel.syncState.value.status)
+        assertEquals("Expected debounced single retry fetch", callsBefore + 1, fakeTransport.fetchCalls)
+    }
+
+    @Test
+    fun connectivityRestored_doesNotRetryNonRetryableError(): Unit = runBlocking {
+        val session = UserSession(
+            userId = "uid_retry_test",
+            email = "retry@example.com",
+            displayName = "Retry User",
+            isLocalOnly = false,
+            isEmailVerified = true
+        )
+        app.authManager.setSessionForTesting(session)
+        app.appLockManager.disableForGuest()
+
+        fakeTransport.fetchException = IllegalStateException("Schema mismatch")
+        viewModel.syncNow()
+        val errDeadline = System.currentTimeMillis() + 5000L
+        while (System.currentTimeMillis() < errDeadline && viewModel.syncState.value.status != SyncStatus.ERROR) {
+            ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+            kotlinx.coroutines.delay(25)
+        }
+        assertTrue((viewModel.syncState.value.message as? SyncMessage.Error)?.isRetryable == false)
+
+        fakeTransport.fetchException = null
+        val callsBefore = fakeTransport.fetchCalls
+
+        viewModel.onConnectivityRestored()
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+        kotlinx.coroutines.delay(150)
         ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
 
         assertEquals(callsBefore, fakeTransport.fetchCalls)

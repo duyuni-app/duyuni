@@ -32,7 +32,8 @@ import kotlinx.coroutines.sync.withLock
 class DebtRepository(
     private val context: Context,
     private val appDb: AppDatabase,
-    private val syncManager: FirestoreSyncManager
+    private val syncManager: FirestoreSyncManager,
+    private val isUserActive: (String) -> Boolean = { true }
 ) {
     private val personDao = appDb.personDao()
     private val txDao = appDb.transactionDao()
@@ -45,10 +46,13 @@ class DebtRepository(
         scope.launch {
             for (userId in syncTriggerChannel) {
                 try {
+                    if (!isUserActive(userId)) {
+                        continue
+                    }
                     // If user is logged into Firebase, syncUserData will push/pull
                     syncManager.syncUserData(userId, isLocalOnly = false)
-                    if (syncManager.syncState.value.status == SyncStatus.SYNCED) {
-                        purgeOldTombstones()
+                    if (isUserActive(userId) && syncManager.syncState.value.status == SyncStatus.SYNCED) {
+                        purgeOldTombstones(userId = userId)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -633,20 +637,22 @@ class DebtRepository(
     }
 
     suspend fun purgeOldTombstones(
+        userId: String,
         onlyClean: Boolean = false,
         retentionMillis: Long = TOMBSTONE_RETENTION_MS
     ): Int = withContext(Dispatchers.IO) {
+        if (userId.isBlank()) return@withContext 0
         val cutoff = TrustedClock.now(context) - retentionMillis
         appDb.withTransaction {
             if (onlyClean) {
-                val purgedRepayments = repaymentDao.purgeOldCleanTombstones(cutoff)
-                val purgedTransactions = txDao.purgeOldCleanTombstones(cutoff)
-                val purgedPeople = personDao.purgeOldCleanTombstones(cutoff)
+                val purgedRepayments = repaymentDao.purgeOldCleanTombstones(userId, cutoff)
+                val purgedTransactions = txDao.purgeOldCleanTombstones(userId, cutoff)
+                val purgedPeople = personDao.purgeOldCleanTombstones(userId, cutoff)
                 purgedRepayments + purgedTransactions + purgedPeople
             } else {
-                val purgedRepayments = repaymentDao.purgeOldTombstones(cutoff)
-                val purgedTransactions = txDao.purgeOldTombstones(cutoff)
-                val purgedPeople = personDao.purgeOldTombstones(cutoff)
+                val purgedRepayments = repaymentDao.purgeOldTombstones(userId, cutoff)
+                val purgedTransactions = txDao.purgeOldTombstones(userId, cutoff)
+                val purgedPeople = personDao.purgeOldTombstones(userId, cutoff)
                 purgedRepayments + purgedTransactions + purgedPeople
             }
         }

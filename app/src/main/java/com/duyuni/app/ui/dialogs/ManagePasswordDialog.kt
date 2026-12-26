@@ -32,12 +32,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.duyuni.app.ui.MainViewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -49,6 +51,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.duyuni.app.util.AppStrings
+import com.duyuni.app.util.DialogMessageKey
 import com.duyuni.app.util.LocalStrings
 import kotlinx.coroutines.launch
 
@@ -56,8 +59,12 @@ import kotlinx.coroutines.launch
 fun ManagePasswordDialog(
     hasPasswordProvider: Boolean,
     onDismiss: () -> Unit,
-    onChangePassword: suspend (String, String) -> Result<Unit>,
-    onCreatePassword: suspend (String, Context) -> Result<Unit>
+    onChangePassword: suspend (String, String) -> Result<Unit> = { _, _ -> Result.success(Unit) },
+    onCreatePassword: suspend (String, Context) -> Result<Unit> = { _, _ -> Result.success(Unit) },
+    externalState: MainViewModel.AccountMutationState? = null,
+    onSubmitChangePassword: ((String, String) -> Unit)? = null,
+    onSubmitCreatePassword: ((String) -> Unit)? = null,
+    onResetExternalState: (() -> Unit)? = null
 ) {
     val strings = LocalStrings.current
     val context = LocalContext.current
@@ -71,8 +78,28 @@ fun ManagePasswordDialog(
     var newPasswordVisible by rememberSaveable { mutableStateOf(false) }
     var confirmPasswordVisible by rememberSaveable { mutableStateOf(false) }
 
-    var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var localLoading by remember { mutableStateOf(false) }
+    var localErrorKey by rememberSaveable { mutableStateOf<DialogMessageKey?>(null) }
+    var localErrorThrowable by remember { mutableStateOf<Throwable?>(null) }
+
+    val resolvedLocalError = when {
+        localErrorThrowable != null -> com.duyuni.app.util.AuthErrorResolver.resolve(
+            localErrorThrowable,
+            strings,
+            localErrorKey?.resolve(strings) ?: strings.errorGenericPassword
+        )
+        localErrorKey != null -> localErrorKey!!.resolve(strings)
+        else -> null
+    }
+    val isLoading = externalState?.isLoading ?: localLoading
+    val errorMessage = resolvedLocalError ?: externalState?.errorMessage
+
+    LaunchedEffect(externalState?.isCompleted) {
+        if (externalState?.isCompleted == true) {
+            onResetExternalState?.invoke()
+            onDismiss()
+        }
+    }
 
     val dialogTitle = if (hasPasswordProvider) strings.passwordManageTitleChange else strings.passwordManageTitleCreate
 
@@ -134,7 +161,9 @@ fun ManagePasswordDialog(
                         value = currentPassword,
                         onValueChange = {
                             currentPassword = it
-                            errorMessage = null
+                            localErrorKey = null
+                            localErrorThrowable = null
+                            if (externalState?.errorMessage != null) onResetExternalState?.invoke()
                         },
                         label = { Text(strings.passwordCurrentLabel) },
                         leadingIcon = {
@@ -167,7 +196,9 @@ fun ManagePasswordDialog(
                     value = newPassword,
                     onValueChange = {
                         newPassword = it
-                        errorMessage = null
+                        localErrorKey = null
+                        localErrorThrowable = null
+                        if (externalState?.errorMessage != null) onResetExternalState?.invoke()
                     },
                     label = { Text(strings.passwordNewLabel) },
                     leadingIcon = {
@@ -199,7 +230,9 @@ fun ManagePasswordDialog(
                     value = confirmPassword,
                     onValueChange = {
                         confirmPassword = it
-                        errorMessage = null
+                        localErrorKey = null
+                        localErrorThrowable = null
+                        if (externalState?.errorMessage != null) onResetExternalState?.invoke()
                     },
                     label = { Text(strings.passwordConfirmLabel) },
                     leadingIcon = {
@@ -229,11 +262,15 @@ fun ManagePasswordDialog(
                                     context = context,
                                     onChangePassword = onChangePassword,
                                     onCreatePassword = onCreatePassword,
-                                    setLoading = { isLoading = it },
-                                    setError = { errorMessage = it },
+                                    onSubmitChangePassword = onSubmitChangePassword,
+                                    onSubmitCreatePassword = onSubmitCreatePassword,
+                                    setLoading = { localLoading = it },
+                                    setError = { key, err ->
+                                        localErrorKey = key
+                                        localErrorThrowable = err
+                                    },
                                     onDismiss = onDismiss,
-                                    scope = scope,
-                                    strings = strings
+                                    scope = scope
                                 )
                             }
                         }
@@ -267,11 +304,15 @@ fun ManagePasswordDialog(
                         context = context,
                         onChangePassword = onChangePassword,
                         onCreatePassword = onCreatePassword,
-                        setLoading = { isLoading = it },
-                        setError = { errorMessage = it },
+                        onSubmitChangePassword = onSubmitChangePassword,
+                        onSubmitCreatePassword = onSubmitCreatePassword,
+                        setLoading = { localLoading = it },
+                        setError = { key, err ->
+                            localErrorKey = key
+                            localErrorThrowable = err
+                        },
                         onDismiss = onDismiss,
-                        scope = scope,
-                        strings = strings
+                        scope = scope
                     )
                 },
                 enabled = !isLoading,
@@ -308,27 +349,37 @@ private fun submitPassword(
     context: Context,
     onChangePassword: suspend (String, String) -> Result<Unit>,
     onCreatePassword: suspend (String, Context) -> Result<Unit>,
+    onSubmitChangePassword: ((String, String) -> Unit)?,
+    onSubmitCreatePassword: ((String) -> Unit)?,
     setLoading: (Boolean) -> Unit,
-    setError: (String) -> Unit,
+    setError: (DialogMessageKey?, Throwable?) -> Unit,
     onDismiss: () -> Unit,
-    scope: kotlinx.coroutines.CoroutineScope,
-    strings: AppStrings
+    scope: kotlinx.coroutines.CoroutineScope
 ) {
     if (hasPasswordProvider && currentPassword.isBlank()) {
-        setError(strings.errorPasswordRequired)
+        setError(DialogMessageKey.PASSWORD_REQUIRED, null)
         return
     }
     if (newPassword.length < 6) {
-        setError(strings.errorPasswordTooShort)
+        setError(DialogMessageKey.PASSWORD_TOO_SHORT, null)
         return
     }
     if (newPassword != confirmPassword) {
-        setError(strings.errorPasswordMismatch)
+        setError(DialogMessageKey.PASSWORD_MISMATCH, null)
+        return
+    }
+
+    setError(null, null)
+    if (hasPasswordProvider && onSubmitChangePassword != null) {
+        onSubmitChangePassword(currentPassword, newPassword)
+        return
+    }
+    if (!hasPasswordProvider && onSubmitCreatePassword != null) {
+        onSubmitCreatePassword(newPassword)
         return
     }
 
     setLoading(true)
-    setError("")
     scope.launch {
         val result = if (hasPasswordProvider) {
             onChangePassword(currentPassword, newPassword)
@@ -339,12 +390,7 @@ private fun submitPassword(
         if (result.isSuccess) {
             onDismiss()
         } else {
-            val msg = com.duyuni.app.util.AuthErrorResolver.resolve(
-                result.exceptionOrNull(),
-                strings,
-                strings.errorGenericPassword
-            )
-            setError(msg)
+            setError(DialogMessageKey.GENERIC_PASSWORD, result.exceptionOrNull())
         }
     }
 }

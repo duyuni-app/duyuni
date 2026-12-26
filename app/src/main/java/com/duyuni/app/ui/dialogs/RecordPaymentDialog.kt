@@ -31,7 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +50,7 @@ import com.duyuni.app.model.TransactionWithRepayments
 import com.duyuni.app.util.AmountInput
 import com.duyuni.app.util.AppLanguageManager
 import com.duyuni.app.util.AppPrivacyManager
+import com.duyuni.app.util.DialogMessageKey
 import com.duyuni.app.util.Formatters
 import com.duyuni.app.util.LocalStrings
 import java.math.BigDecimal
@@ -67,7 +68,7 @@ fun RecordPaymentDialog(
 ) {
     val context = LocalContext.current
     val strings = LocalStrings.current
-    val isBalancesHidden by AppPrivacyManager.isBalancesHidden.collectAsState()
+    val isBalancesHidden by AppPrivacyManager.isBalancesHidden.collectAsStateWithLifecycle()
     var isClicked by remember { mutableStateOf(false) }
 
     LaunchedEffect(isSaving) {
@@ -80,7 +81,7 @@ fun RecordPaymentDialog(
     val remaining = maxOf(0.0, transactionWithRepayments.remainingAmount)
 
     val appCurrency = AppCurrency.fromCode(currencyCode)
-    val currentLang = AppLanguageManager.currentLanguage.value
+    val currentLang by AppLanguageManager.currentLanguage.collectAsStateWithLifecycle()
     val currencySymbol = if (currentLang == AppLanguageManager.LANG_ARABIC) appCurrency.symbolAr else appCurrency.symbolEn
     val basePaymentLabel = strings.paymentAmountLabel.replace(Regex("\\s*\\([^)]*\\)"), "").trim()
     val paymentInputLabel = "$basePaymentLabel ($currencySymbol) *"
@@ -88,7 +89,8 @@ fun RecordPaymentDialog(
     var amountText by rememberSaveable { mutableStateOf("") }
     var paymentDateMillis by rememberSaveable { mutableStateOf(System.currentTimeMillis()) }
     var noteText by rememberSaveable { mutableStateOf("") }
-    var amountError by rememberSaveable { mutableStateOf<String?>(null) }
+    var amountErrorKey by rememberSaveable { mutableStateOf<DialogMessageKey?>(null) }
+    val amountError = amountErrorKey?.resolve(strings)
 
     fun showDatePicker() {
         val cal = Calendar.getInstance().apply { timeInMillis = paymentDateMillis }
@@ -245,7 +247,7 @@ fun RecordPaymentDialog(
                             selected = amountText == formattedFullRemaining,
                             onClick = {
                                 amountText = formattedFullRemaining
-                                amountError = null
+                                amountErrorKey = null
                             },
                             label = { Text(strings.fullPaymentSettledBadge) },
                             leadingIcon = {
@@ -265,7 +267,7 @@ fun RecordPaymentDialog(
                             selected = amountText == halfRounded,
                             onClick = {
                                 amountText = halfRounded
-                                amountError = null
+                                amountErrorKey = null
                             },
                             label = { Text(strings.partialPaymentBadge) },
                             modifier = Modifier.testTag("quick_half_payoff")
@@ -278,7 +280,7 @@ fun RecordPaymentDialog(
                     value = amountText,
                     onValueChange = {
                         amountText = AmountInput.filter(amountText, it)
-                        amountError = null
+                        amountErrorKey = null
                     },
                     label = { Text(paymentInputLabel) },
                     isError = amountError != null,
@@ -326,10 +328,10 @@ fun RecordPaymentDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (isSaving || isClicked) return@Button
+                    if (isSaving || isClicked || effectiveIsOverpaid || remaining <= DebtRepository.MONEY_EPSILON) return@Button
                     val amountBd = AmountInput.parse(amountText)
                     if (amountBd == null || amountBd <= BigDecimal.ZERO) {
-                        amountError = strings.validationPaymentAmountInvalid
+                        amountErrorKey = DialogMessageKey.PAYMENT_AMOUNT_INVALID
                         return@Button
                     }
                     val maxAllowed = if (remaining.isFinite()) {
@@ -338,14 +340,14 @@ fun RecordPaymentDialog(
                         BigDecimal.ZERO
                     }
                     if (amountBd > maxAllowed) {
-                        amountError = strings.validationPaymentExceedsRemaining
+                        amountErrorKey = DialogMessageKey.PAYMENT_EXCEEDS_REMAINING
                         return@Button
                     }
 
                     isClicked = true
                     onConfirmPayment(amountBd.toDouble(), paymentDateMillis, noteText.trim())
                 },
-                enabled = !isSaving && !isClicked,
+                enabled = !isSaving && !isClicked && !effectiveIsOverpaid && remaining > DebtRepository.MONEY_EPSILON,
                 modifier = Modifier.testTag("confirm_repayment_button")
             ) {
                 Text(strings.confirmPayment)

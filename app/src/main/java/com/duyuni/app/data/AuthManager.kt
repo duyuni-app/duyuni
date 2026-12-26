@@ -30,10 +30,13 @@ import com.duyuni.app.BuildConfig
 import com.duyuni.app.R
 import com.duyuni.app.notifications.ReminderScheduler
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -464,6 +467,12 @@ class AuthManager(private val context: Context) {
                             _authState.value = AuthState.NeedsEmailVerification(session)
                         }
                     } else {
+                        if (isGuestMode() || isReplacingGoogleProvider || isPendingNewGoogleUserConfirmation) {
+                            if (BuildConfig.DEBUG) {
+                                Log.d("UnifiedFlowLog", "[AuthStateListener] Ignoring null/anonymous user (isGuest=${isGuestMode()}, isReplacingGoogle=$isReplacingGoogleProvider, isPendingNewGoogleUserConfirmation=$isPendingNewGoogleUserConfirmation)")
+                            }
+                            return@addAuthStateListener
+                        }
                         val reason = "AuthStateListener: user is null or anonymous (userExists=${userForSession != null})"
                         lastAuthStateChangeReason = reason
                         if (BuildConfig.DEBUG) {
@@ -528,7 +537,12 @@ class AuthManager(private val context: Context) {
                 !prefs.getString(KEY_EMAIL, null).isNullOrBlank()
             val hasMemorySession = _currentSession.value != null && !isGuestMode()
             if (hasPrefsSession || hasMemorySession) {
+                val ghostUid = (_currentSession.value?.userId?.takeIf { it.isNotBlank() && it != "guest" }
+                    ?: prefs.getString(KEY_USER_ID, null)?.takeIf { it.isNotBlank() && it != "guest" })
                 Log.w("AuthManager", "Detected ghost session without active FirebaseAuth user; forcing local sign-out.")
+                if (!ghostUid.isNullOrBlank()) {
+                    cancelRemindersForUserAsync(ghostUid, "ghost session")
+                }
                 try {
                     activeFirebaseAuth?.signOut()
                 } catch (_: Exception) {}
@@ -668,7 +682,7 @@ class AuthManager(private val context: Context) {
             _pendingEmail.value = null
             _isPendingUnifiedAccountChange.value = false
         }
-        editor.apply()
+        editor.commit()
     }
 
     private suspend fun updateFirebaseUserPhoto(photoUrl: String?) {
@@ -1308,23 +1322,29 @@ class AuthManager(private val context: Context) {
 
     private fun getDb(): AppDatabase = appDbOverride ?: AppDatabase.getInstance(context)
 
-    fun signOut() {
+    private fun cancelRemindersForUserAsync(userId: String, reason: String) {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            try {
+                val txs = getDb().transactionDao().getAllTransactionsListDirect(userId)
+                for (tx in txs) {
+                    ReminderScheduler.cancelReminder(context, tx.id)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("AuthManager", "Error cancelling reminders on $reason: ${e.message}")
+            }
+        }
+    }
+
+    fun signOut(cancelReminders: Boolean = true) {
         val caller = Exception().stackTrace.getOrNull(1)?.let { "${it.className}.${it.methodName}:${it.lineNumber}" } ?: "unknown"
         if (BuildConfig.DEBUG) {
             Log.d("UnifiedFlowLog", "[signOut] caller=$caller")
         }
         val activeUid = _currentSession.value?.userId ?: prefs.getString(KEY_USER_ID, null)
-        if (!activeUid.isNullOrBlank()) {
-            try {
-                runBlocking(Dispatchers.IO) {
-                    val txs = getDb().transactionDao().getAllTransactionsListDirect(activeUid)
-                    for (tx in txs) {
-                        ReminderScheduler.cancelReminder(context, tx.id)
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w("AuthManager", "Error cancelling reminders on signOut: ${e.message}")
-            }
+        if (cancelReminders && !activeUid.isNullOrBlank()) {
+            cancelRemindersForUserAsync(activeUid, "signOut")
         }
         try {
             firebaseAuth?.signOut()
@@ -2825,7 +2845,7 @@ class AuthManager(private val context: Context) {
             .remove("google_photo_url_$uid")
             .remove("custom_display_name_$uid")
             .apply()
-        clearSession()
+        clearSession(forceClearPendingUnified = true)
         _currentSession.value = null
         _authState.value = AuthState.Unauthenticated
         return Result.success(Unit)
@@ -2914,7 +2934,7 @@ class AuthManager(private val context: Context) {
             .remove("google_photo_url_$uid")
             .remove("custom_display_name_$uid")
             .apply()
-        clearSession()
+        clearSession(forceClearPendingUnified = true)
         _currentSession.value = null
         _authState.value = AuthState.Unauthenticated
         return Result.success(Unit)
@@ -2924,7 +2944,7 @@ class AuthManager(private val context: Context) {
         val guestSession = UserSession(
             userId = "guest",
             email = null,
-            displayName = "ضيف",
+            displayName = null,
             photoUrl = null,
             isLocalOnly = true,
             isEmailVerified = true

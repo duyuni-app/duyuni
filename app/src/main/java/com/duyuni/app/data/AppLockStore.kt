@@ -15,6 +15,8 @@ import javax.crypto.Mac
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class AppLockStore(
     context: Context,
@@ -153,23 +155,28 @@ class AppLockStore(
     // --- Enable/disable ---
     fun isEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, false)
 
-    fun setPin(pin: String) {
+    suspend fun setPin(pin: String) {
         require(pin.length == 4 && pin.all { it.isDigit() }) { "PIN must be 4 digits" }
-        val saltBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
-        val saltHex = bytesToHex(saltBytes)
-        val hash = computeStoredPinHash(pin, saltHex)
-        prefs.edit()
-            .putString(KEY_PIN_SALT, saltHex)
-            .putString(KEY_PIN_HASH, hash)
-            .putBoolean(KEY_ENABLED, true)
-            .putBoolean(KEY_IS_LOCKED, false)
-            .putInt(KEY_FAILED_ATTEMPTS, 0)
-            .remove(KEY_LOCKOUT_UNTIL)
-            .remove(KEY_LOCKOUT_UNTIL_ELAPSED)
-            .remove(KEY_LOCKOUT_BOOT_COUNT)
-            .remove(KEY_LAST_BG_TIMESTAMP)
-            .remove(KEY_LAST_BG_BOOT_COUNT)
-            .commit()
+        val (saltHex, hash) = withContext(Dispatchers.Default) {
+            val saltBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            val generatedSaltHex = bytesToHex(saltBytes)
+            val computedHash = computeStoredPinHash(pin, generatedSaltHex)
+            generatedSaltHex to computedHash
+        }
+        withContext(Dispatchers.IO) {
+            prefs.edit()
+                .putString(KEY_PIN_SALT, saltHex)
+                .putString(KEY_PIN_HASH, hash)
+                .putBoolean(KEY_ENABLED, true)
+                .putBoolean(KEY_IS_LOCKED, false)
+                .putInt(KEY_FAILED_ATTEMPTS, 0)
+                .remove(KEY_LOCKOUT_UNTIL)
+                .remove(KEY_LOCKOUT_UNTIL_ELAPSED)
+                .remove(KEY_LOCKOUT_BOOT_COUNT)
+                .remove(KEY_LAST_BG_TIMESTAMP)
+                .remove(KEY_LAST_BG_BOOT_COUNT)
+                .commit()
+        }
     }
 
     fun disable() {
@@ -184,47 +191,53 @@ class AppLockStore(
             .remove(KEY_LOCKOUT_BOOT_COUNT)
             .remove(KEY_LAST_BG_TIMESTAMP)
             .remove(KEY_LAST_BG_BOOT_COUNT)
-            .commit()
+            .apply()
     }
 
-    fun verifyPin(pin: String): Boolean {
-        val saltHex = prefs.getString(KEY_PIN_SALT, null) ?: return false
-        val storedHash = prefs.getString(KEY_PIN_HASH, null) ?: return false
-        if (saltHex.isBlank() || storedHash.isBlank()) return false
+    suspend fun verifyPin(pin: String): Boolean {
+        val (saltHex, storedHash) = withContext(Dispatchers.IO) {
+            prefs.getString(KEY_PIN_SALT, null) to prefs.getString(KEY_PIN_HASH, null)
+        }
+        if (saltHex.isNullOrBlank() || storedHash.isNullOrBlank()) return false
         val saltBytes = try {
             hexToBytes(saltHex)
         } catch (_: Exception) {
             return false
         }
 
-        return when {
-            storedHash.startsWith(HASH_PREFIX_KEYSTORE_HMAC) -> {
-                val expectedHex = storedHash.removePrefix(HASH_PREFIX_KEYSTORE_HMAC)
-                val stretchedBytes = derivePbkdf2WithSha256OrSha1(pin, saltBytes).first
-                val actualMac = signWithKeystoreHmac(saltBytes, stretchedBytes, createIfMissing = false)
-                    ?: return false
-                constantTimeEquals(bytesToHex(actualMac), expectedHex)
-            }
-            storedHash.startsWith(HASH_PREFIX_PBKDF2_SHA256) -> {
-                val expectedHex = storedHash.removePrefix(HASH_PREFIX_PBKDF2_SHA256)
-                val actualBytes = derivePbkdf2Bytes(pin, saltBytes, "PBKDF2WithHmacSHA256")
-                constantTimeEquals(bytesToHex(actualBytes), expectedHex)
-            }
-            storedHash.startsWith(HASH_PREFIX_PBKDF2_SHA1) -> {
-                val expectedHex = storedHash.removePrefix(HASH_PREFIX_PBKDF2_SHA1)
-                val actualBytes = derivePbkdf2Bytes(pin, saltBytes, "PBKDF2WithHmacSHA1")
-                constantTimeEquals(bytesToHex(actualBytes), expectedHex)
-            }
-            else -> {
-                // Legacy salted SHA-256 hash: verify in constant time and upgrade storage format on match
-                val legacyMatch = constantTimeEquals(legacySha256HashPin(pin, saltHex), storedHash)
-                if (legacyMatch) {
-                    val upgradedHash = computeStoredPinHash(pin, saltHex)
-                    prefs.edit().putString(KEY_PIN_HASH, upgradedHash).commit()
+        val (matches, upgradedHash) = withContext(Dispatchers.Default) {
+            when {
+                storedHash.startsWith(HASH_PREFIX_KEYSTORE_HMAC) -> {
+                    val expectedHex = storedHash.removePrefix(HASH_PREFIX_KEYSTORE_HMAC)
+                    val stretchedBytes = derivePbkdf2WithSha256OrSha1(pin, saltBytes).first
+                    val actualMac = signWithKeystoreHmac(saltBytes, stretchedBytes, createIfMissing = false)
+                        ?: return@withContext false to null
+                    constantTimeEquals(bytesToHex(actualMac), expectedHex) to null
                 }
-                legacyMatch
+                storedHash.startsWith(HASH_PREFIX_PBKDF2_SHA256) -> {
+                    val expectedHex = storedHash.removePrefix(HASH_PREFIX_PBKDF2_SHA256)
+                    val actualBytes = derivePbkdf2Bytes(pin, saltBytes, "PBKDF2WithHmacSHA256")
+                    constantTimeEquals(bytesToHex(actualBytes), expectedHex) to null
+                }
+                storedHash.startsWith(HASH_PREFIX_PBKDF2_SHA1) -> {
+                    val expectedHex = storedHash.removePrefix(HASH_PREFIX_PBKDF2_SHA1)
+                    val actualBytes = derivePbkdf2Bytes(pin, saltBytes, "PBKDF2WithHmacSHA1")
+                    constantTimeEquals(bytesToHex(actualBytes), expectedHex) to null
+                }
+                else -> {
+                    // Legacy salted SHA-256 hash: verify in constant time and upgrade storage format on match
+                    val legacyMatch = constantTimeEquals(legacySha256HashPin(pin, saltHex), storedHash)
+                    val upgrade = if (legacyMatch) computeStoredPinHash(pin, saltHex) else null
+                    legacyMatch to upgrade
+                }
             }
         }
+        if (matches && upgradedHash != null) {
+            withContext(Dispatchers.IO) {
+                prefs.edit().putString(KEY_PIN_HASH, upgradedHash).commit()
+            }
+        }
+        return matches
     }
 
     // --- Failed attempts & lockout ---
@@ -274,13 +287,13 @@ class AppLockStore(
     // --- Lock state ---
     fun isLocked(): Boolean = prefs.getBoolean(KEY_IS_LOCKED, false)
     fun setLocked(locked: Boolean) {
-        prefs.edit().putBoolean(KEY_IS_LOCKED, locked).commit()
+        prefs.edit().putBoolean(KEY_IS_LOCKED, locked).apply()
     }
 
     // --- Background timestamp & boot count ---
     fun getLastBackgroundTimestamp(): Long = prefs.getLong(KEY_LAST_BG_TIMESTAMP, 0L)
     fun setLastBackgroundTimestamp(ts: Long) {
-        prefs.edit().putLong(KEY_LAST_BG_TIMESTAMP, ts).commit()
+        prefs.edit().putLong(KEY_LAST_BG_TIMESTAMP, ts).apply()
     }
 
     fun getCurrentBootCount(): Int {
@@ -293,14 +306,14 @@ class AppLockStore(
 
     fun getLastBackgroundBootCount(): Int = prefs.getInt(KEY_LAST_BG_BOOT_COUNT, -1)
     fun setLastBackgroundBootCount(bootCount: Int) {
-        prefs.edit().putInt(KEY_LAST_BG_BOOT_COUNT, bootCount).commit()
+        prefs.edit().putInt(KEY_LAST_BG_BOOT_COUNT, bootCount).apply()
     }
 
     fun clearBackgroundState() {
         prefs.edit()
             .remove(KEY_LAST_BG_TIMESTAMP)
             .remove(KEY_LAST_BG_BOOT_COUNT)
-            .commit()
+            .apply()
     }
 
     // --- Reset for account deletion ---

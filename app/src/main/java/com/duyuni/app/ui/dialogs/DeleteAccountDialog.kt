@@ -34,12 +34,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.duyuni.app.ui.MainViewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -51,6 +53,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.duyuni.app.util.DialogMessageKey
 import com.duyuni.app.util.LocalStrings
 import kotlinx.coroutines.launch
 
@@ -63,8 +66,12 @@ import kotlinx.coroutines.launch
 fun DeleteAccountDialog(
     isGoogleUser: Boolean,
     onDismiss: () -> Unit,
-    onDeleteWithPassword: suspend (String) -> Result<Unit>,
-    onDeleteWithGoogle: suspend (Context) -> Result<Unit>
+    onDeleteWithPassword: suspend (String) -> Result<Unit> = { Result.success(Unit) },
+    onDeleteWithGoogle: suspend (Context) -> Result<Unit> = { Result.success(Unit) },
+    externalState: MainViewModel.AccountMutationState? = null,
+    onSubmitDeleteWithPassword: ((String) -> Unit)? = null,
+    onSubmitDeleteWithGoogle: (() -> Unit)? = null,
+    onResetExternalState: (() -> Unit)? = null
 ) {
     val strings = LocalStrings.current
     val context = LocalContext.current
@@ -72,8 +79,35 @@ fun DeleteAccountDialog(
 
     var password by remember { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var localLoading by remember { mutableStateOf(false) }
+    var localErrorKey by rememberSaveable { mutableStateOf<DialogMessageKey?>(null) }
+    var localErrorThrowable by remember { mutableStateOf<Throwable?>(null) }
+
+    val resolvedLocalError = when {
+        localErrorThrowable != null -> {
+            val ex = localErrorThrowable
+            if (isGoogleUser && ex != null && (ex is androidx.credentials.exceptions.GetCredentialCancellationException || ex.javaClass.simpleName.contains("Cancel", ignoreCase = true) || ex.message?.contains("cancel", ignoreCase = true) == true)) {
+                strings.errorGoogleSignInCancelled
+            } else {
+                com.duyuni.app.util.AuthErrorResolver.resolve(
+                    ex,
+                    strings,
+                    localErrorKey?.resolve(strings) ?: if (isGoogleUser) strings.errorGoogleSignInFailed else strings.errorGenericDelete
+                )
+            }
+        }
+        localErrorKey != null -> localErrorKey!!.resolve(strings)
+        else -> null
+    }
+    val isLoading = externalState?.isLoading ?: localLoading
+    val errorMessage = resolvedLocalError ?: externalState?.errorMessage
+
+    LaunchedEffect(externalState?.isCompleted) {
+        if (externalState?.isCompleted == true) {
+            onResetExternalState?.invoke()
+            onDismiss()
+        }
+    }
 
     AlertDialog(
         onDismissRequest = {
@@ -158,7 +192,11 @@ fun DeleteAccountDialog(
                         value = password,
                         onValueChange = {
                             password = it
-                            errorMessage = null
+                            localErrorKey = null
+                            localErrorThrowable = null
+                            if (externalState?.errorMessage != null) {
+                                onResetExternalState?.invoke()
+                            }
                         },
                         label = { Text(strings.passwordLabel) },
                         leadingIcon = {
@@ -180,19 +218,21 @@ fun DeleteAccountDialog(
                         keyboardActions = KeyboardActions(
                             onDone = {
                                 if (password.isNotBlank() && !isLoading) {
-                                    isLoading = true
-                                    errorMessage = null
-                                    scope.launch {
-                                        val result = onDeleteWithPassword(password)
-                                        isLoading = false
-                                        if (result.isFailure) {
-                                            errorMessage = com.duyuni.app.util.AuthErrorResolver.resolve(
-                                                result.exceptionOrNull(),
-                                                strings,
-                                                strings.errorGenericDelete
-                                            )
-                                        } else {
-                                            onDismiss()
+                                    localErrorKey = null
+                                    localErrorThrowable = null
+                                    if (onSubmitDeleteWithPassword != null) {
+                                        onSubmitDeleteWithPassword(password)
+                                    } else {
+                                        localLoading = true
+                                        scope.launch {
+                                            val result = onDeleteWithPassword(password)
+                                            localLoading = false
+                                            if (result.isFailure) {
+                                                localErrorKey = DialogMessageKey.GENERIC_DELETE
+                                                localErrorThrowable = result.exceptionOrNull()
+                                            } else {
+                                                onDismiss()
+                                            }
                                         }
                                     }
                                 }
@@ -226,39 +266,45 @@ fun DeleteAccountDialog(
                 Button(
                     onClick = {
                         if (isLoading) return@Button
-                        isLoading = true
-                        errorMessage = null
+                        localErrorKey = null
+                        localErrorThrowable = null
+                        if (isGoogleUser && onSubmitDeleteWithGoogle != null) {
+                            onSubmitDeleteWithGoogle()
+                            return@Button
+                        }
+                        if (!isGoogleUser && onSubmitDeleteWithPassword != null) {
+                            if (password.isBlank()) {
+                                localErrorKey = DialogMessageKey.PASSWORD_REQUIRED
+                                return@Button
+                            }
+                            onSubmitDeleteWithPassword(password)
+                            return@Button
+                        }
+                        localLoading = true
                         scope.launch {
                             val result = if (isGoogleUser) {
                                 onDeleteWithGoogle(context)
                             } else {
                                 if (password.isBlank()) {
-                                    isLoading = false
-                                    errorMessage = strings.errorPasswordRequired
+                                    localLoading = false
+                                    localErrorKey = DialogMessageKey.PASSWORD_REQUIRED
                                     return@launch
                                 }
                                 onDeleteWithPassword(password)
                             }
-                            isLoading = false
+                            localLoading = false
                             if (result.isFailure) {
                                 val ex = result.exceptionOrNull()
-                                errorMessage = if (isGoogleUser) {
+                                localErrorKey = if (isGoogleUser) {
                                     if (ex != null && (ex is androidx.credentials.exceptions.GetCredentialCancellationException || ex.javaClass.simpleName.contains("Cancel", ignoreCase = true) || ex.message?.contains("cancel", ignoreCase = true) == true)) {
-                                        strings.errorGoogleSignInCancelled
+                                        DialogMessageKey.GOOGLE_SIGN_IN_CANCELLED
                                     } else {
-                                        com.duyuni.app.util.AuthErrorResolver.resolve(
-                                            ex,
-                                            strings,
-                                            strings.errorGoogleSignInFailed
-                                        )
+                                        DialogMessageKey.GOOGLE_SIGN_IN_FAILED
                                     }
                                 } else {
-                                    com.duyuni.app.util.AuthErrorResolver.resolve(
-                                        ex,
-                                        strings,
-                                        strings.errorGenericDelete
-                                    )
+                                    DialogMessageKey.GENERIC_DELETE
                                 }
+                                localErrorThrowable = ex
                             } else {
                                 onDismiss()
                             }

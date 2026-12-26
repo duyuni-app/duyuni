@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.duyuni.app.util.DialogMessageKey
 import com.duyuni.app.util.LocalStrings
 
 @Composable
@@ -46,10 +47,11 @@ fun AppLockSetPinDialog(
     onPinSet: (String) -> Unit
 ) {
     val strings = LocalStrings.current
-    var step by rememberSaveable { mutableIntStateOf(1) } // 1 = Enter new PIN, 2 = Confirm PIN
+    var step by remember { mutableIntStateOf(1) } // 1 = Enter new PIN, 2 = Confirm PIN
     var firstPin by remember { mutableStateOf("") }
     var currentInput by remember { mutableStateOf("") }
-    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var errorKey by rememberSaveable { mutableStateOf<DialogMessageKey?>(null) }
+    val errorMessage = errorKey?.resolve(strings)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -137,7 +139,7 @@ fun AppLockSetPinDialog(
                                     testTag = "set_pin_digit_$digit",
                                     onClick = {
                                         if (currentInput.length < 4) {
-                                            errorMessage = null
+                                            errorKey = null
                                             val next = currentInput + digit
                                             if (next.length == 4) {
                                                 if (step == 1) {
@@ -148,7 +150,7 @@ fun AppLockSetPinDialog(
                                                     if (next == firstPin) {
                                                         onPinSet(next)
                                                     } else {
-                                                        errorMessage = strings.appLockPinMismatch
+                                                        errorKey = DialogMessageKey.PIN_MISMATCH
                                                         currentInput = ""
                                                     }
                                                 }
@@ -174,7 +176,7 @@ fun AppLockSetPinDialog(
                             testTag = "set_pin_digit_0",
                             onClick = {
                                 if (currentInput.length < 4) {
-                                    errorMessage = null
+                                    errorKey = null
                                     val next = currentInput + "0"
                                     if (next.length == 4) {
                                         if (step == 1) {
@@ -185,7 +187,7 @@ fun AppLockSetPinDialog(
                                             if (next == firstPin) {
                                                 onPinSet(next)
                                             } else {
-                                                errorMessage = strings.appLockPinMismatch
+                                                errorKey = DialogMessageKey.PIN_MISMATCH
                                                 currentInput = ""
                                             }
                                         }
@@ -203,7 +205,7 @@ fun AppLockSetPinDialog(
                                 .clickable(enabled = currentInput.isNotEmpty()) {
                                     if (currentInput.isNotEmpty()) {
                                         currentInput = currentInput.dropLast(1)
-                                        errorMessage = null
+                                        errorKey = null
                                     }
                                 }
                                 .testTag("set_pin_backspace"),

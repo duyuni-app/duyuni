@@ -51,7 +51,8 @@ sealed class SyncMessage {
     data object DeferredTimeout : SyncMessage()
     data class Error(
         val errorCode: String? = null,
-        val detail: String? = null
+        val detail: String? = null,
+        val isRetryable: Boolean = false
     ) : SyncMessage()
 }
 
@@ -103,6 +104,10 @@ class FirestoreSyncManager(
 ) {
     private val _syncState = MutableStateFlow(SyncState())
     val syncState: StateFlow<SyncState> = _syncState.asStateFlow()
+
+    fun resetSyncState() {
+        _syncState.value = SyncState()
+    }
 
     private val syncPrefs by lazy {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -166,6 +171,32 @@ class FirestoreSyncManager(
         private const val BATCH_PUSH_TIMEOUT_MS = 60_000L
         private const val FETCH_TIMEOUT_MS = 30_000L
         private const val MAX_REMOTE_AMOUNT = 1e12
+
+        internal fun isRetryableFirestoreError(e: FirebaseFirestoreException): Boolean {
+            return when (e.code) {
+                FirebaseFirestoreException.Code.UNAVAILABLE,
+                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
+                FirebaseFirestoreException.Code.ABORTED,
+                FirebaseFirestoreException.Code.INTERNAL,
+                FirebaseFirestoreException.Code.UNKNOWN,
+                FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED -> true
+                else -> false
+            }
+        }
+
+        internal fun isRetryableNetworkException(e: Throwable?): Boolean {
+            var cur = e
+            var depth = 0
+            while (cur != null && depth < 5) {
+                when (cur) {
+                    is FirebaseFirestoreException -> return isRetryableFirestoreError(cur)
+                    is TimeoutException, is java.io.IOException -> return true
+                }
+                cur = cur.cause
+                depth++
+            }
+            return false
+        }
 
         internal fun parseRemoteTransactionData(
             docId: String,
@@ -269,7 +300,7 @@ class FirestoreSyncManager(
         } ?: throw TimeoutException("Timed out fetching $collectionName from Firestore after ${fetchTimeoutMs}ms")
     }
 
-    private fun isNetworkConnected(): Boolean {
+    internal fun isNetworkConnected(): Boolean {
         return try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 ?: return false
@@ -876,7 +907,8 @@ class FirestoreSyncManager(
                     lastSyncTime = _syncState.value.lastSyncTime,
                     message = SyncMessage.Error(
                         errorCode = e.code.name,
-                        detail = e.localizedMessage
+                        detail = e.localizedMessage,
+                        isRetryable = isRetryableFirestoreError(e)
                     )
                 )
             } catch (e: Exception) {
@@ -885,7 +917,8 @@ class FirestoreSyncManager(
                     status = SyncStatus.ERROR,
                     lastSyncTime = _syncState.value.lastSyncTime,
                     message = SyncMessage.Error(
-                        detail = e.localizedMessage
+                        detail = e.localizedMessage,
+                        isRetryable = isRetryableNetworkException(e)
                     )
                 )
             }

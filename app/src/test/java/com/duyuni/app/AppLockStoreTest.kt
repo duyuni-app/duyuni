@@ -3,6 +3,7 @@ package com.duyuni.app
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.duyuni.app.data.AppLockStore
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -38,14 +39,14 @@ class AppLockStoreTest {
     }
 
     @Test
-    fun setPinEnablesStoreAndVerifiesCorrectPin() {
+    fun setPinEnablesStoreAndVerifiesCorrectPin() = runBlocking {
         store.setPin("1234")
         assertTrue(store.isEnabled())
         assertTrue(store.verifyPin("1234"))
     }
 
     @Test
-    fun verifyPinReturnsFalseForIncorrectPin() {
+    fun verifyPinReturnsFalseForIncorrectPin() = runBlocking {
         store.setPin("1234")
         assertFalse(store.verifyPin("0000"))
         assertFalse(store.verifyPin("1235"))
@@ -53,7 +54,7 @@ class AppLockStoreTest {
     }
 
     @Test
-    fun settingPinMultipleTimesGeneratesDifferentSaltsAndHashes() {
+    fun settingPinMultipleTimesGeneratesDifferentSaltsAndHashes() = runBlocking {
         store.setPin("1234")
         val prefs = context.getSharedPreferences("app_lock_prefs", Context.MODE_PRIVATE)
         val salt1 = prefs.getString("pin_salt", null)
@@ -110,7 +111,7 @@ class AppLockStoreTest {
     }
 
     @Test
-    fun disableRemovesPinAndDisablesFeature() {
+    fun disableRemovesPinAndDisablesFeature() = runBlocking {
         store.setPin("5678")
         assertTrue(store.isEnabled())
         assertTrue(store.verifyPin("5678"))
@@ -123,7 +124,7 @@ class AppLockStoreTest {
     }
 
     @Test
-    fun clearAllWipesEverything() {
+    fun clearAllWipesEverything() = runBlocking {
         store.setPin("4321")
         store.setLocked(true)
         store.setLastBackgroundTimestamp(123456789L)
@@ -140,7 +141,7 @@ class AppLockStoreTest {
     }
 
     @Test
-    fun setLockedPersistsAcrossInstancesAndResetsOnPinSetOrDisable() {
+    fun setLockedPersistsAcrossInstancesAndResetsOnPinSetOrDisable() = runBlocking {
         store.setLocked(true)
         assertTrue(AppLockStore(context).isLocked())
 
@@ -162,12 +163,12 @@ class AppLockStoreTest {
     }
 
     @Test(expected = IllegalArgumentException::class)
-    fun setPinWithInvalidLengthThrowsException() {
+    fun setPinWithInvalidLengthThrowsException(): Unit = runBlocking {
         store.setPin("123")
     }
 
     @Test(expected = IllegalArgumentException::class)
-    fun setPinWithNonDigitsThrowsException() {
+    fun setPinWithNonDigitsThrowsException(): Unit = runBlocking {
         store.setPin("12a4")
     }
 
@@ -194,7 +195,7 @@ class AppLockStoreTest {
     }
 
     @Test
-    fun setPinUsesHardenedHashAndSupportsKeystoreHmacAndLegacyUpgrade() {
+    fun setPinUsesHardenedHashAndSupportsKeystoreHmacAndLegacyUpgrade() = runBlocking {
         val prefs = context.getSharedPreferences("app_lock_prefs", Context.MODE_PRIVATE)
 
         // 1. Default Robolectric fallback uses hardened PBKDF2-HMAC-SHA256 (not plain SHA-256)

@@ -44,7 +44,16 @@ class DainApplication : Application() {
         database = AppDatabase.getInstance(this)
         authManager = AuthManager(this)
         syncManager = FirestoreSyncManager(this, database)
-        repository = DebtRepository(this, database, syncManager)
+        repository = DebtRepository(
+            context = this,
+            appDb = database,
+            syncManager = syncManager,
+            isUserActive = { uid ->
+                authManager.currentSession.value?.let {
+                    it.userId == uid && !it.isLocalOnly && it.isEmailVerified
+                } == true
+            }
+        )
 
         DebtReminderReceiver.createNotificationChannel(this)
         com.duyuni.app.util.AppLanguageManager.init(this)

@@ -94,7 +94,7 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -251,8 +251,8 @@ fun HomeScreen(
 ) {
     val strings = LocalStrings.current
     val context = LocalContext.current
-    val isBalancesHidden by AppPrivacyManager.isBalancesHidden.collectAsState()
-    val currentAppFontSize by AppFontSizeManager.fontSize.collectAsState()
+    val isBalancesHidden by AppPrivacyManager.isBalancesHidden.collectAsStateWithLifecycle()
+    val currentAppFontSize by AppFontSizeManager.fontSize.collectAsStateWithLifecycle()
     val fontScale = currentAppFontSize.scaleFactor
     var showEditNameDialog by rememberSaveable { mutableStateOf(false) }
     var selectedCustomerIds by remember { mutableStateOf(setOf<String>()) }
@@ -562,7 +562,7 @@ fun HomeScreen(
                             }
 
                             // Theme Toggle Button (Light Mode <-> Dark Mode)
-                            val isDarkMode by AppThemeManager.isDarkMode.collectAsState()
+                            val isDarkMode by AppThemeManager.isDarkMode.collectAsStateWithLifecycle()
                             val context = LocalContext.current
                             IconButton(
                                 onClick = { AppThemeManager.setDarkMode(context, !isDarkMode) },
@@ -1147,8 +1147,8 @@ fun FinancialOverviewCard(
     onToggleBalancesVisibility: () -> Unit = {}
 ) {
     val strings = LocalStrings.current
-    val isDarkMode by AppThemeManager.isDarkMode.collectAsState()
-    val fontScale = AppFontSizeManager.fontSize.collectAsState().value.scaleFactor
+    val isDarkMode by AppThemeManager.isDarkMode.collectAsStateWithLifecycle()
+    val fontScale = AppFontSizeManager.fontSize.collectAsStateWithLifecycle().value.scaleFactor
 
     val cardBg = if (isDarkMode) NetBalanceCardBgDark else NetBalanceCardBgLight
     val cardBorder = BorderStroke(1.dp, if (isDarkMode) NetBalanceBorderDark else NetBalanceBorderLight)

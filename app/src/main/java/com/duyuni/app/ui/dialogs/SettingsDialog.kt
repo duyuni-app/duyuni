@@ -78,6 +78,7 @@ import com.duyuni.app.data.SyncState
 import com.duyuni.app.data.SyncStatus
 import com.duyuni.app.data.UpdateStatus
 import com.duyuni.app.data.UserSession
+import com.duyuni.app.ui.MainViewModel
 import com.duyuni.app.util.AppFontSize
 import com.duyuni.app.util.AppFontSizeManager
 import com.duyuni.app.util.AppLanguageManager
@@ -114,10 +115,23 @@ fun SettingsDialog(
     onCheckUpdate: () -> Unit = {},
     onInstallUpdate: () -> Unit = {},
     appLockEnabled: Boolean = false,
-    onToggleAppLock: (Boolean) -> Unit = {},
     onSetAppLockPin: (String) -> Unit = {},
-    onVerifyAppLockPin: (String) -> Boolean = { false },
-    onDisableAppLock: () -> Unit = {}
+    onVerifyAppLockPin: suspend (String) -> Boolean = { false },
+    onDisableAppLock: () -> Unit = {},
+    changeEmailState: MainViewModel.AccountMutationState? = null,
+    onSubmitUpdateEmailWithPassword: ((String, String) -> Unit)? = null,
+    onSubmitUpdateEmailWithGoogle: ((String) -> Unit)? = null,
+    onSubmitStartUnifiedAccountChange: ((String, String) -> Unit)? = null,
+    onSubmitCheckPendingVerification: (() -> Unit)? = null,
+    onResetChangeEmailState: (() -> Unit)? = null,
+    managePasswordState: MainViewModel.AccountMutationState? = null,
+    onSubmitChangePassword: ((String, String) -> Unit)? = null,
+    onSubmitCreatePassword: ((String) -> Unit)? = null,
+    onResetManagePasswordState: (() -> Unit)? = null,
+    deleteAccountState: MainViewModel.AccountMutationState? = null,
+    onSubmitDeleteWithPassword: ((String) -> Unit)? = null,
+    onSubmitDeleteWithGoogle: (() -> Unit)? = null,
+    onResetDeleteAccountState: (() -> Unit)? = null
 ) {
     val strings = LocalStrings.current
     val context = LocalContext.current
@@ -370,9 +384,13 @@ fun SettingsDialog(
                                 }
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    val effectiveName = session.displayName?.takeIf { it.isNotBlank() }
-                                        ?: session.email?.substringBefore('@')
-                                        ?: strings.privateAccount
+                                    val effectiveName = if (session.userId == "guest") {
+                                        strings.guestModeTitle
+                                    } else {
+                                        session.displayName?.takeIf { it.isNotBlank() }
+                                            ?: session.email?.substringBefore('@')
+                                            ?: strings.privateAccount
+                                    }
                                     Text(
                                         text = effectiveName,
                                         style = MaterialTheme.typography.titleMedium,
@@ -863,7 +881,10 @@ fun SettingsDialog(
     if (showDeleteAccountDialog) {
         DeleteAccountDialog(
             isGoogleUser = isGoogleUser,
-            onDismiss = { showDeleteAccountDialog = false },
+            onDismiss = {
+                showDeleteAccountDialog = false
+                onResetDeleteAccountState?.invoke()
+            },
             onDeleteWithPassword = { pass ->
                 val res = onDeleteWithPassword(pass)
                 if (res.isSuccess) {
@@ -879,7 +900,11 @@ fun SettingsDialog(
                     onDismiss()
                 }
                 res
-            }
+            },
+            externalState = deleteAccountState,
+            onSubmitDeleteWithPassword = onSubmitDeleteWithPassword,
+            onSubmitDeleteWithGoogle = onSubmitDeleteWithGoogle,
+            onResetExternalState = onResetDeleteAccountState
         )
     }
 
@@ -941,20 +966,36 @@ fun SettingsDialog(
             isPendingUnifiedAccountChange = isPendingUnifiedAccountChange,
             onCheckPendingVerification = onCheckPendingVerification,
             onCancelPendingVerification = onCancelPendingVerification,
-            onDismiss = { showChangeEmailDialog = false },
+            onDismiss = {
+                showChangeEmailDialog = false
+                onResetChangeEmailState?.invoke()
+            },
             onUpdateEmailWithPassword = onUpdateEmailWithPassword,
             onUpdateEmailWithGoogle = onUpdateEmailWithGoogle,
             onStartUnifiedAccountChange = onStartUnifiedAccountChange,
-            onCompleteUnifiedGoogleReplacement = onCompleteUnifiedGoogleReplacement
+            onCompleteUnifiedGoogleReplacement = onCompleteUnifiedGoogleReplacement,
+            externalState = changeEmailState,
+            onSubmitUpdateEmailWithPassword = onSubmitUpdateEmailWithPassword,
+            onSubmitUpdateEmailWithGoogle = onSubmitUpdateEmailWithGoogle,
+            onSubmitStartUnifiedAccountChange = onSubmitStartUnifiedAccountChange,
+            onSubmitCheckPendingVerification = onSubmitCheckPendingVerification,
+            onResetExternalState = onResetChangeEmailState
         )
     }
 
     if (showManagePasswordDialog) {
         ManagePasswordDialog(
             hasPasswordProvider = hasPasswordProvider,
-            onDismiss = { showManagePasswordDialog = false },
+            onDismiss = {
+                showManagePasswordDialog = false
+                onResetManagePasswordState?.invoke()
+            },
             onChangePassword = onChangePassword,
-            onCreatePassword = onCreatePassword
+            onCreatePassword = onCreatePassword,
+            externalState = managePasswordState,
+            onSubmitChangePassword = onSubmitChangePassword,
+            onSubmitCreatePassword = onSubmitCreatePassword,
+            onResetExternalState = onResetManagePasswordState
         )
     }
 

@@ -26,11 +26,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,13 +51,24 @@ fun AppLockScreen(
     onResetViaAccount: () -> Unit,
     remainingAttempts: Int,
     lockoutUntilMillis: Long,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onLockoutExpired: () -> Unit = {}
 ) {
     val strings = LocalStrings.current
     var enteredPin by remember { mutableStateOf("") }
     var showResetConfirmDialog by rememberSaveable { mutableStateOf(false) }
 
-    val currentTime = System.currentTimeMillis()
+    var currentTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lockoutUntilMillis) {
+        currentTime = System.currentTimeMillis()
+        if (lockoutUntilMillis > currentTime) {
+            while (System.currentTimeMillis() < lockoutUntilMillis) {
+                delay(1_000L)
+                currentTime = System.currentTimeMillis()
+            }
+            onLockoutExpired()
+        }
+    }
     val isLockedOut = lockoutUntilMillis > currentTime
     val minutesRemaining = if (isLockedOut) {
         maxOf(1, ((lockoutUntilMillis - currentTime + 59_999L) / 60_000L).toInt())

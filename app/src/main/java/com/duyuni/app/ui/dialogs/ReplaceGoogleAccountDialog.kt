@@ -39,7 +39,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.duyuni.app.ui.MainViewModel
 import com.duyuni.app.ui.components.GoogleLogo
+import com.duyuni.app.util.DialogMessageKey
 import com.duyuni.app.util.LocalStrings
 import kotlinx.coroutines.launch
 
@@ -47,15 +49,32 @@ import kotlinx.coroutines.launch
 fun ReplaceGoogleAccountDialog(
     currentEmail: String,
     onDismiss: () -> Unit,
-    onReplaceGoogleAccount: suspend (passwordConfirm: String, activityContext: Context) -> Result<Unit>
+    onReplaceGoogleAccount: suspend (passwordConfirm: String, activityContext: Context) -> Result<Unit> = { _, _ -> Result.success(Unit) },
+    externalState: MainViewModel.AccountMutationState? = null,
+    onSubmitReplaceGoogleAccount: ((passwordConfirm: String) -> Unit)? = null,
+    onResetExternalState: (() -> Unit)? = null
 ) {
     val strings = LocalStrings.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var passwordConfirmation by rememberSaveable { mutableStateOf("") }
-    var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    var successMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var passwordConfirmation by remember { mutableStateOf("") }
+    var localLoading by remember { mutableStateOf(false) }
+    var localErrorKey by rememberSaveable { mutableStateOf<DialogMessageKey?>(null) }
+    var localErrorThrowable by remember { mutableStateOf<Throwable?>(null) }
+    var localSuccessKey by rememberSaveable { mutableStateOf<DialogMessageKey?>(null) }
+
+    val resolvedLocalError = when {
+        localErrorThrowable != null -> com.duyuni.app.util.AuthErrorResolver.resolve(
+            localErrorThrowable,
+            strings,
+            localErrorKey?.resolve(strings) ?: strings.errorGoogleReplaceFailed
+        )
+        localErrorKey != null -> localErrorKey!!.resolve(strings)
+        else -> null
+    }
+    val isLoading = externalState?.isLoading ?: localLoading
+    val errorMessage = resolvedLocalError ?: externalState?.errorMessage
+    val successMessage = externalState?.successMessage ?: localSuccessKey?.resolve(strings)
 
     AlertDialog(
         onDismissRequest = {
@@ -106,7 +125,9 @@ fun ReplaceGoogleAccountDialog(
                     value = passwordConfirmation,
                     onValueChange = {
                         passwordConfirmation = it
-                        errorMessage = null
+                        localErrorKey = null
+                        localErrorThrowable = null
+                        if (externalState?.errorMessage != null) onResetExternalState?.invoke()
                     },
                     label = { Text(strings.replaceGooglePasswordLabel) },
                     leadingIcon = {
@@ -168,22 +189,25 @@ fun ReplaceGoogleAccountDialog(
                 Button(
                     onClick = {
                         if (passwordConfirmation.isBlank()) {
-                            errorMessage = strings.errorPasswordRequired
+                            localErrorKey = DialogMessageKey.PASSWORD_REQUIRED
+                            localErrorThrowable = null
                             return@Button
                         }
-                        isLoading = true
-                        errorMessage = null
+                        localErrorKey = null
+                        localErrorThrowable = null
+                        if (onSubmitReplaceGoogleAccount != null) {
+                            onSubmitReplaceGoogleAccount(passwordConfirmation)
+                            return@Button
+                        }
+                        localLoading = true
                         scope.launch {
                             val result = onReplaceGoogleAccount(passwordConfirmation, context)
-                            isLoading = false
+                            localLoading = false
                             if (result.isSuccess) {
-                                successMessage = strings.successGoogleLinked
+                                localSuccessKey = DialogMessageKey.SUCCESS_GOOGLE_LINKED
                             } else {
-                                errorMessage = com.duyuni.app.util.AuthErrorResolver.resolve(
-                                    result.exceptionOrNull(),
-                                    strings,
-                                    strings.errorGoogleReplaceFailed
-                                )
+                                localErrorKey = DialogMessageKey.GOOGLE_REPLACE_FAILED
+                                localErrorThrowable = result.exceptionOrNull()
                             }
                         }
                     },

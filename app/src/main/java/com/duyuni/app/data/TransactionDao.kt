@@ -97,9 +97,9 @@ interface TransactionDao {
     @Query("DELETE FROM debt_transactions WHERE userId = :userId")
     suspend fun deleteAllTransactionsForUser(userId: String)
 
-    @Query("DELETE FROM debt_transactions WHERE isDeleted = 1 AND updatedAt < :cutoffTimestamp")
-    suspend fun purgeOldTombstones(cutoffTimestamp: Long): Int
+    @Query("DELETE FROM debt_transactions WHERE userId = :userId AND isDeleted = 1 AND updatedAt < :cutoffTimestamp")
+    suspend fun purgeOldTombstones(userId: String, cutoffTimestamp: Long): Int
 
-    @Query("DELETE FROM debt_transactions WHERE isDeleted = 1 AND isDirty = 0 AND updatedAt < :cutoffTimestamp")
-    suspend fun purgeOldCleanTombstones(cutoffTimestamp: Long): Int
+    @Query("DELETE FROM debt_transactions WHERE userId = :userId AND isDeleted = 1 AND isDirty = 0 AND updatedAt < :cutoffTimestamp")
+    suspend fun purgeOldCleanTombstones(userId: String, cutoffTimestamp: Long): Int
 }

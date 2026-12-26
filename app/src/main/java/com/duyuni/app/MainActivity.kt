@@ -20,11 +20,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,7 +50,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,6 +67,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.duyuni.app.data.AuthState
 import com.duyuni.app.model.TransactionType
@@ -86,7 +90,6 @@ import com.duyuni.app.ui.screens.PersonDetailScreen
 import com.duyuni.app.ui.screens.WelcomeScreen
 import com.duyuni.app.ui.theme.DainTheme
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.collectLatest
 
 class MainActivity : ComponentActivity() {
 
@@ -99,7 +102,6 @@ class MainActivity : ComponentActivity() {
             android.util.Log.d("UnifiedFlowLog", "[MainActivity.onCreate] savedInstanceStateExists=${savedInstanceState != null}")
         }
         notificationTxIdState = extractNotificationTxId(intent)
-        com.duyuni.app.util.AppThemeManager.init(this)
         enableEdgeToEdge()
         setContent {
             DainTheme {
@@ -180,53 +182,23 @@ fun DainApp(
     pendingTxIdFromIntent: String? = null,
     onConsumePendingTxIdIntent: () -> Unit = {}
 ) {
-    val currentLanguage by viewModel.currentLanguage.collectAsState()
-    val authState by viewModel.authState.collectAsState()
-    val syncState by viewModel.syncState.collectAsState()
-    val summary by viewModel.overallSummary.collectAsState()
-    val people by viewModel.peopleWithBalances.collectAsState()
-    val archivedPeople by viewModel.archivedPeopleWithBalances.collectAsState()
-    val archivedSearchQuery by viewModel.archivedSearchQuery.collectAsState()
-    val selectedPersonWithBalance by viewModel.selectedPersonWithBalance.collectAsState()
-    val searchQuery by viewModel.searchQuery.collectAsState()
-
-    val showAddPerson by viewModel.showAddPersonDialog.collectAsState()
-    val editingPerson by viewModel.editingPerson.collectAsState()
-
-    val showAddTransaction by viewModel.showAddTransactionDialog.collectAsState()
-    val preselectedPersonId by viewModel.preselectedPersonId.collectAsState()
-    val preselectedTxType by viewModel.preselectedTransactionType.collectAsState()
-    val editingTx by viewModel.editingTransaction.collectAsState()
-    val isSavingTransaction by viewModel.isSavingTransaction.collectAsState()
-
-    val showRecordPayment by viewModel.showRecordPaymentDialog.collectAsState()
-    val txForPayment by viewModel.transactionForPayment.collectAsState()
-    val isRecordPaymentOverpaid by viewModel.isRecordPaymentOverpaid.collectAsState()
-    val isSavingRepayment by viewModel.isSavingRepayment.collectAsState()
-
-    val showAuth by viewModel.showAuthDialog.collectAsState()
-    val showSettings by viewModel.showSettingsDialog.collectAsState()
-    val showGuestRequired by viewModel.showGuestAccountRequiredDialog.collectAsState()
-    val pendingEmail by viewModel.pendingEmail.collectAsState()
-    val isPendingUnified by viewModel.isPendingUnifiedAccountChange.collectAsState()
-    val showConfirmGoogleLinkDialog by viewModel.showConfirmGoogleLinkDialog.collectAsState()
-    val confirmGoogleLinkError by viewModel.confirmGoogleLinkError.collectAsState()
-    val isLinkingGoogle by viewModel.isLinkingGoogle.collectAsState()
-    val unlinkedGooglePrompt by viewModel.unlinkedGooglePrompt.collectAsState()
-    val updateState by viewModel.updateState.collectAsState()
-    val updateDialogInfo by viewModel.updateDialogInfo.collectAsState()
-
-    val isAppLocked by viewModel.isAppLocked.collectAsState()
-    val appLockRemainingAttempts by viewModel.appLockRemainingAttempts.collectAsState()
-    val appLockLockoutUntil by viewModel.appLockLockoutUntil.collectAsState()
-    val showAppLockRecovery by viewModel.showAppLockRecoveryDialog.collectAsState()
-    val showAppLockSetPin by viewModel.showAppLockSetPinDialog.collectAsState()
-    val appLockEnabled by viewModel.appLockEnabled.collectAsState()
-    val pendingNotificationTxId by viewModel.pendingNotificationTxId.collectAsState()
+    val currentLanguage by viewModel.currentLanguage.collectAsStateWithLifecycle()
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val isPendingUnified by viewModel.isPendingUnifiedAccountChange.collectAsStateWithLifecycle()
+    val isUnifiedEmailVerified by viewModel.isUnifiedEmailVerified.collectAsStateWithLifecycle()
+    val isAppLocked by viewModel.isAppLocked.collectAsStateWithLifecycle()
+    val pendingNotificationTxId by viewModel.pendingNotificationTxId.collectAsStateWithLifecycle()
+    val unlinkedGooglePrompt by viewModel.unlinkedGooglePrompt.collectAsStateWithLifecycle()
 
     var hasEnteredApp by rememberSaveable { mutableStateOf(!pendingTxIdFromIntent.isNullOrBlank()) }
-    var showUnifiedLoginPrompt by rememberSaveable { mutableStateOf(true) }
+    var showUnifiedLoginPrompt by rememberSaveable { mutableStateOf(false) }
     var isArchivedScreenOpen by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(authState) {
+        if (authState !is AuthState.Authenticated) {
+            isArchivedScreenOpen = false
+        }
+    }
 
     LaunchedEffect(pendingTxIdFromIntent) {
         if (!pendingTxIdFromIntent.isNullOrBlank()) {
@@ -258,17 +230,26 @@ fun DainApp(
     }
 
     val context = LocalContext.current
+    val currentContext by androidx.compose.runtime.rememberUpdatedState(context)
     val lifecycleOwner = LocalLifecycleOwner.current
 
     val currentIsPendingUnified by androidx.compose.runtime.rememberUpdatedState(isPendingUnified)
+
+    LaunchedEffect(viewModel) {
+        viewModel.activityContextRequest.collect { deferred ->
+            deferred.complete(currentContext)
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 if (currentIsPendingUnified || viewModel.isPendingUnifiedAccountChange.value) {
-                    showUnifiedLoginPrompt = true
                     coroutineScope.launch {
-                        viewModel.checkUnifiedEmailConfirmed()
+                        val confirmed = viewModel.checkUnifiedEmailConfirmed()
+                        if (confirmed) {
+                            showUnifiedLoginPrompt = true
+                        }
                     }
                 }
             }
@@ -280,8 +261,13 @@ fun DainApp(
     }
 
     LaunchedEffect(isPendingUnified, authState) {
-        if (isPendingUnified && authState is AuthState.Authenticated) {
-            viewModel.checkUnifiedEmailConfirmed()
+        if (!isPendingUnified) {
+            showUnifiedLoginPrompt = false
+        } else if (authState is AuthState.Authenticated) {
+            val confirmed = viewModel.checkUnifiedEmailConfirmed()
+            if (confirmed) {
+                showUnifiedLoginPrompt = true
+            }
         }
     }
 
@@ -294,18 +280,37 @@ fun DainApp(
             contract = ActivityResultContracts.RequestPermission()
         ) { _ -> }
 
-        LaunchedEffect(Unit) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        LaunchedEffect(hasEnteredApp) {
+            if (hasEnteredApp) {
+                viewModel.onAppEntered()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             }
         }
 
         LaunchedEffect(viewModel) {
-            viewModel.snackbarEvent.collectLatest { message ->
+            viewModel.snackbarEvent.collect { message ->
                 snackbarHostState.showSnackbar(message)
             }
         }
 
+        Scaffold(
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .imePadding()
+                )
+            }
+        ) { innerPadding ->
         if (!hasEnteredApp) {
             if (BuildConfig.DEBUG) {
                 android.util.Log.d("UnifiedFlowLog", "[DainApp.Render] Showing WelcomeScreen (hasEnteredApp=false)")
@@ -329,18 +334,20 @@ fun DainApp(
                 is AuthState.Unauthenticated -> {
                     val app = LocalContext.current.applicationContext as DainApplication
                     val authManager = app.authManager
-                    val fbUser = authManager.getFirebaseCurrentUserForLogging()
-                    if (BuildConfig.DEBUG) {
-                        val maskedPending = com.duyuni.app.data.AuthManager.maskEmail(authManager.getPendingEmail())
-                        val maskedUid = com.duyuni.app.data.AuthManager.maskUid(fbUser?.uid)
-                        val maskedEmail = com.duyuni.app.data.AuthManager.maskEmail(fbUser?.email)
-                        android.util.Log.d("UnifiedFlowLog", "LOGIN_SCREEN_REASON: AuthState.Unauthenticated (reason=${authManager.lastAuthStateChangeReason}, pendingEmail=$maskedPending, isPendingUnified=${authManager.isPendingUnifiedAccountChange()})")
-                        android.util.Log.d("UnifiedFlowLog", "FIREBASE_CURRENT_USER_AT_LOGIN: exists=${fbUser != null}, uid=$maskedUid, email=$maskedEmail, isVerified=${fbUser?.isEmailVerified}")
-                        android.util.Log.d("UnifiedFlowLog", "AUTH_STATE_AT_LOGIN: AuthState.Unauthenticated")
+                    LaunchedEffect(authState) {
+                        if (BuildConfig.DEBUG) {
+                            val fbUser = authManager.getFirebaseCurrentUserForLogging()
+                            val maskedPending = com.duyuni.app.data.AuthManager.maskEmail(authManager.getPendingEmail())
+                            val maskedUid = com.duyuni.app.data.AuthManager.maskUid(fbUser?.uid)
+                            val maskedEmail = com.duyuni.app.data.AuthManager.maskEmail(fbUser?.email)
+                            android.util.Log.d("UnifiedFlowLog", "LOGIN_SCREEN_REASON: AuthState.Unauthenticated (reason=${authManager.lastAuthStateChangeReason}, pendingEmail=$maskedPending, isPendingUnified=${authManager.isPendingUnifiedAccountChange()})")
+                            android.util.Log.d("UnifiedFlowLog", "FIREBASE_CURRENT_USER_AT_LOGIN: exists=${fbUser != null}, uid=$maskedUid, email=$maskedEmail, isVerified=${fbUser?.isEmailVerified}")
+                            android.util.Log.d("UnifiedFlowLog", "AUTH_STATE_AT_LOGIN: AuthState.Unauthenticated")
+                        }
                     }
 
                     val pendingNewEmail = viewModel.getPendingUnifiedEmail() ?: ""
-                    if (isPendingUnified && showUnifiedLoginPrompt) {
+                    if (isPendingUnified && isUnifiedEmailVerified && showUnifiedLoginPrompt) {
                         com.duyuni.app.ui.dialogs.UnifiedEmailConfirmedLoginPromptDialog(
                             newEmail = pendingNewEmail,
                             onLoginClick = {
@@ -357,8 +364,8 @@ fun DainApp(
                         onSignUp = { email, pass, onDone ->
                             viewModel.signUp(email, pass, onDone)
                         },
-                        onGoogleSignIn = { context, onDone ->
-                            viewModel.signInWithGoogle(context, onDone)
+                        onGoogleSignIn = { _, onDone ->
+                            viewModel.signInWithGoogle(onDone)
                         },
                         onSkip = {
                             viewModel.skipAuthentication()
@@ -382,26 +389,29 @@ fun DainApp(
             is AuthState.Authenticated -> {
                 val session = state.session
                 if (isAppLocked) {
+                    val appLockRemainingAttempts by viewModel.appLockRemainingAttempts.collectAsStateWithLifecycle()
+                    val appLockLockoutUntil by viewModel.appLockLockoutUntil.collectAsStateWithLifecycle()
                     BackHandler {
                         // Prevent back navigation from bypassing the lock screen
                     }
                     AppLockScreen(
                         onPinEntered = { pin ->
-                            viewModel.verifyAppLockPin(pin)
+                            viewModel.onAppLockPinEntered(pin)
                         },
                         onResetViaAccount = {
-                            viewModel.showAppLockRecoveryDialog.value = true
+                            viewModel.openAppLockRecoveryDialog()
                         },
                         remainingAttempts = appLockRemainingAttempts,
-                        lockoutUntilMillis = appLockLockoutUntil
+                        lockoutUntilMillis = appLockLockoutUntil,
+                        onLockoutExpired = {
+                            viewModel.refreshAppLockStatus()
+                        }
                     )
                 } else {
-                    Scaffold(
-                        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
-                    ) { innerPadding ->
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .systemBarsPadding()
                             .padding(innerPadding)
                     ) {
                         if (isPendingUnified) {
@@ -432,7 +442,7 @@ fun DainApp(
                                             color = MaterialTheme.colorScheme.onTertiaryContainer
                                         )
                                         Text(
-                                            text = if (viewModel.isUnifiedEmailVerified())
+                                            text = if (isUnifiedEmailVerified)
                                                 strings.bannerEmailVerifiedMessage
                                             else
                                                 strings.bannerEmailUnverifiedMessage,
@@ -444,7 +454,7 @@ fun DainApp(
                                     TextButton(
                                         onClick = {
                                             coroutineScope.launch {
-                                                if (viewModel.isUnifiedEmailVerified()) {
+                                                if (isUnifiedEmailVerified) {
                                                     viewModel.openConfirmGoogleLinkDialog()
                                                 } else {
                                                     val confirmed = viewModel.checkUnifiedEmailConfirmed()
@@ -456,304 +466,29 @@ fun DainApp(
                                         },
                                         modifier = Modifier.testTag("resume_unified_account_button")
                                     ) {
-                                        Text(if (viewModel.isUnifiedEmailVerified()) strings.bannerLinkGoogleOrVerify else strings.bannerVerifyAndContinue)
+                                        Text(if (isUnifiedEmailVerified) strings.bannerLinkGoogleOrVerify else strings.bannerVerifyAndContinue)
                                     }
                                 }
                             }
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                        ) {
-                            if (isArchivedScreenOpen) {
-                                BackHandler {
-                                    isArchivedScreenOpen = false
-                                }
-                                ArchivedCustomersScreen(
-                                    archivedPeople = archivedPeople,
-                                    searchQuery = archivedSearchQuery,
-                                    onSearchQueryChange = { viewModel.archivedSearchQuery.value = it },
-                                    onBack = { isArchivedScreenOpen = false },
-                                    onRestorePerson = { id -> viewModel.restorePerson(id) },
-                                    onDeletePerson = { id -> viewModel.deletePerson(id) }
-                                )
-                            } else if (selectedPersonWithBalance != null) {
-                                BackHandler {
-                                    viewModel.selectPerson(null)
-                                }
-                                PersonDetailScreen(
-                                    personWithBalance = selectedPersonWithBalance!!,
-                                    onBack = { viewModel.selectPerson(null) },
-                                    onEditPerson = { person -> viewModel.openEditPerson(person) },
-                                    onDeletePerson = { id -> viewModel.deletePerson(id) },
-                                    onAddTransaction = { personId ->
-                                        viewModel.openAddTransaction(personId = personId)
-                                    },
-                                    onEditTransaction = { txWithRepayments ->
-                                        viewModel.openEditTransaction(txWithRepayments.transaction)
-                                    },
-                                    onDeleteTransaction = { txId -> viewModel.deleteTransaction(txId) },
-                                    onRecordPayment = { txWithRepayments ->
-                                        viewModel.openRecordPayment(txWithRepayments)
-                                    }
-                                )
-                            } else {
-                                HomeScreen(
-                                    session = session,
-                                    syncState = syncState,
-                                    summary = summary,
-                                    peopleWithBalances = people,
-                                    searchQuery = searchQuery,
-                                    onSearchQueryChange = { viewModel.setSearchQuery(it) },
-                                    onPersonClick = { personId -> viewModel.selectPerson(personId) },
-                                    onAddPersonClick = { viewModel.openAddPerson() },
-                                    onRecordLentClick = {
-                                        viewModel.openAddTransaction(defaultType = TransactionType.LENT)
-                                    },
-                                    onRecordBorrowedClick = {
-                                        viewModel.openAddTransaction(defaultType = TransactionType.BORROWED)
-                                    },
-                                    onOpenSettingsClick = { viewModel.showSettingsDialog.value = true },
-                                    onTransactionClick = { txWithRepayments ->
-                                        viewModel.selectPerson(txWithRepayments.transaction.personId)
-                                    },
-                                    onUpdateDisplayName = { newName ->
-                                        viewModel.updateDisplayName(newName) { }
-                                    },
-                                    onSyncClick = { viewModel.syncNow() },
-                                    onDeletePerson = { personId -> viewModel.deletePerson(personId) },
-                                    onDeletePeople = { personIds -> viewModel.deletePeople(personIds) },
-                                    onArchivePeople = { personIds -> viewModel.archivePeople(personIds) },
-                                    onOpenArchivedClick = { isArchivedScreenOpen = true }
-                                )
-                            }
-                        }
+                        AuthenticatedContentHost(
+                            viewModel = viewModel,
+                            session = session,
+                            isArchivedScreenOpen = isArchivedScreenOpen,
+                            onArchivedScreenChange = { isArchivedScreenOpen = it }
+                        )
 
-                        // DIALOGS
-                        if (showAddPerson) {
-                            AddEditPersonDialog(
-                                personToEdit = editingPerson,
-                                onDismiss = { viewModel.showAddPersonDialog.value = false },
-                                onSave = { first, last, phone, notes ->
-                                    viewModel.savePerson(first, last, phone, notes)
-                                }
-                            )
-                        }
-
-                        if (showAddTransaction) {
-                            AddEditTransactionDialog(
-                                transactionToEdit = editingTx,
-                                peopleList = people,
-                                preselectedPersonId = preselectedPersonId,
-                                defaultType = preselectedTxType,
-                                isSaving = isSavingTransaction,
-                                onDismiss = { viewModel.showAddTransactionDialog.value = false },
-                                onSave = { personId, personName, type, amount, date, dueDate, reminderDays, note, currencyCode ->
-                                    viewModel.saveTransaction(
-                                        personId = personId,
-                                        personName = personName,
-                                        type = type,
-                                        amount = amount,
-                                        date = date,
-                                        dueDate = dueDate,
-                                        reminderDays = reminderDays,
-                                        note = note,
-                                        currencyCode = currencyCode
-                                    )
-                                },
-                                onAddNewPerson = { firstName, lastName, phone, onCreated ->
-                                    viewModel.savePerson(firstName, lastName, phone, "") { newPerson ->
-                                        onCreated(newPerson)
-                                    }
-                                }
-                            )
-                        }
-
-                        if (showRecordPayment && txForPayment != null) {
-                            RecordPaymentDialog(
-                                transactionWithRepayments = txForPayment!!,
-                                currencyCode = txForPayment!!.transaction.currencyCode,
-                                isSaving = isSavingRepayment,
-                                isOverpaid = isRecordPaymentOverpaid,
-                                onDismiss = {
-                                    viewModel.showRecordPaymentDialog.value = false
-                                    viewModel.transactionForPayment.value = null
-                                },
-                                onConfirmPayment = { amount, date, note ->
-                                    val item = txForPayment!!
-                                    viewModel.saveRepayment(
-                                        transactionId = item.transaction.id,
-                                        personId = item.transaction.personId,
-                                        amount = amount,
-                                        date = date,
-                                        note = note,
-                                        currencyCode = item.transaction.currencyCode
-                                    )
-                                }
-                            )
-                        }
-
-                        if (showAuth) {
-                            AuthDialog(
-                                onDismiss = { viewModel.showAuthDialog.value = false },
-                                onSignIn = { email, pass, onDone ->
-                                    viewModel.signIn(email, pass, onDone)
-                                },
-                                onSignUp = { email, pass, onDone ->
-                                    viewModel.signUp(email, pass, onDone)
-                                },
-                                onGoogleSignIn = { context, onDone ->
-                                    viewModel.signInWithGoogle(context, onDone)
-                                }
-                            )
-                        }
-
-                        if (showSettings) {
-                            SettingsDialog(
-                                session = session,
-                                syncState = syncState,
-                                currentLanguage = currentLanguage,
-                                onLanguageSelected = { lang -> viewModel.setLanguage(lang) },
-                                onDismiss = { viewModel.showSettingsDialog.value = false },
-                                onSyncNow = { viewModel.syncNow() },
-                                onOpenAuth = { viewModel.showAuthDialog.value = true },
-                                onSignOut = { viewModel.signOut() },
-                                onUpdateDisplayName = { newName -> viewModel.updateDisplayName(newName) { } },
-                                isGoogleUser = viewModel.isGoogleUser(),
-                                hasPasswordProvider = viewModel.hasPasswordProvider(),
-                                pendingEmail = pendingEmail,
-                                isPendingUnifiedAccountChange = isPendingUnified,
-                                onStartUnifiedAccountChange = { newEmail, pass, ctx ->
-                                    viewModel.startUnifiedAccountChange(newEmail, pass, ctx)
-                                },
-                                onCompleteUnifiedGoogleReplacement = { ctx ->
-                                    viewModel.completeUnifiedGoogleReplacement(ctx)
-                                },
-                                onCheckPendingVerification = { viewModel.checkPendingEmailVerification() },
-                                onCancelPendingVerification = { viewModel.cancelPendingEmailVerification() },
-                                onUpdateEmailWithPassword = { newEmail, pass -> viewModel.updateEmailWithPassword(newEmail, pass) },
-                                onUpdateEmailWithGoogle = { newEmail, ctx -> viewModel.updateEmailWithGoogle(newEmail, ctx) },
-                                onChangePassword = { currPass, newPass -> viewModel.changePassword(currPass, newPass) },
-                                onCreatePassword = { newPass, ctx -> viewModel.createPassword(newPass, ctx) },
-                                onReplaceGoogleAccount = { pass, ctx -> viewModel.replaceGoogleProviderWithNewAccount(pass, ctx) },
-                                onDeleteWithPassword = { pass -> viewModel.deleteAccountWithPassword(pass) },
-                                onDeleteWithGoogle = { ctx -> viewModel.deleteAccountWithGoogle(ctx) },
-                                updateState = updateState,
-                                onCheckUpdate = { viewModel.checkForUpdateManual() },
-                                onInstallUpdate = { viewModel.downloadAndInstallUpdate(context) },
-                                appLockEnabled = appLockEnabled,
-                                onToggleAppLock = { _ -> },
-                                onSetAppLockPin = { pin -> viewModel.setAppLockPin(pin) },
-                                onVerifyAppLockPin = { pin -> viewModel.verifyAppLockPin(pin) },
-                                onDisableAppLock = { viewModel.disableAppLock() }
-                            )
-                        }
-
-                        if (showConfirmGoogleLinkDialog) {
-                            val newConfirmedEmail = viewModel.getPendingUnifiedEmail() ?: pendingEmail ?: session.email ?: ""
-                            com.duyuni.app.ui.dialogs.ConfirmGoogleLinkDialog(
-                                newEmail = newConfirmedEmail,
-                                isLoading = isLinkingGoogle,
-                                errorMessage = confirmGoogleLinkError,
-                                onConfirm = {
-                                    coroutineScope.launch {
-                                        viewModel.completeUnifiedGoogleReplacement(context)
-                                    }
-                                },
-                                onDismiss = {
-                                    viewModel.dismissConfirmGoogleLinkDialog()
-                                }
-                            )
-                        }
-
-                        if (showGuestRequired) {
-                            GuestAccountRequiredDialog(
-                                onDismiss = { viewModel.showGuestAccountRequiredDialog.value = false },
-                                onSignUp = {
-                                    viewModel.showGuestAccountRequiredDialog.value = false
-                                    viewModel.showAuthDialog.value = true
-                                },
-                                onSignIn = {
-                                    viewModel.showGuestAccountRequiredDialog.value = false
-                                    viewModel.showAuthDialog.value = true
-                                }
-                            )
-                        }
-
-                        val isAnyOtherDialogOpen = showSettings || showAuth || showAddPerson ||
-                                showAddTransaction || showRecordPayment || showConfirmGoogleLinkDialog ||
-                                showGuestRequired
-
-                        if (updateDialogInfo != null && !isAnyOtherDialogOpen) {
-                            val info = updateDialogInfo!!
-                            AlertDialog(
-                                onDismissRequest = { /* Blocked */ },
-                                properties = DialogProperties(
-                                    dismissOnBackPress = false,
-                                    dismissOnClickOutside = false
-                                ),
-                                title = {
-                                    Text(
-                                        text = strings.updateAvailableDialogTitle,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                },
-                                text = {
-                                    Text(
-                                        text = String.format(strings.updateAvailableDialogMessage, info.versionName),
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
-                                },
-                                confirmButton = {
-                                    Button(
-                                        onClick = { viewModel.onUserAcceptedUpdate(context) },
-                                        modifier = Modifier.testTag("update_dialog_now_button")
-                                    ) {
-                                        Text(text = strings.updateNow)
-                                    }
-                                },
-                                dismissButton = {
-                                    TextButton(
-                                        onClick = { viewModel.onUserPostponedUpdate() },
-                                        modifier = Modifier.testTag("update_dialog_later_button")
-                                    ) {
-                                        Text(text = strings.buttonLater)
-                                    }
-                                }
-                            )
-                        }
+                        AuthenticatedDialogsHost(
+                            viewModel = viewModel,
+                            session = session,
+                            currentLanguage = currentLanguage,
+                            isPendingUnified = isPendingUnified
+                        )
                     }
                 }
-                }
 
-                if (showAppLockRecovery) {
-                    AppLockRecoveryDialog(
-                        isGoogleUser = viewModel.isGoogleUser(),
-                        onDismiss = { viewModel.showAppLockRecoveryDialog.value = false },
-                        onVerifyPassword = { password ->
-                            viewModel.reauthenticateForAppLockRecoveryPassword(password)
-                        },
-                        onVerifyGoogle = { ctx ->
-                            viewModel.reauthenticateForAppLockRecoveryGoogle(ctx)
-                        },
-                        onSuccess = {
-                            viewModel.showAppLockRecoveryDialog.value = false
-                            viewModel.showAppLockSetPinDialog.value = true
-                        }
-                    )
-                }
-
-                if (showAppLockSetPin) {
-                    AppLockSetPinDialog(
-                        onDismiss = { viewModel.showAppLockSetPinDialog.value = false },
-                        onPinSet = { newPin ->
-                            viewModel.setAppLockPin(newPin)
-                        }
-                    )
-                }
+                AppLockDialogsHost(viewModel = viewModel)
             }
         }
 
@@ -801,6 +536,401 @@ fun DainApp(
                 shape = RoundedCornerShape(16.dp)
             )
         }
+        }
+        }
     }
 }
+
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.AuthenticatedContentHost(
+    viewModel: MainViewModel,
+    session: com.duyuni.app.data.UserSession,
+    isArchivedScreenOpen: Boolean,
+    onArchivedScreenChange: (Boolean) -> Unit
+) {
+    val selectedPersonWithBalance by viewModel.selectedPersonWithBalance.collectAsStateWithLifecycle()
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+    ) {
+        if (isArchivedScreenOpen) {
+            val archivedPeople by viewModel.archivedPeopleWithBalances.collectAsStateWithLifecycle()
+            val archivedSearchQuery by viewModel.archivedSearchQuery.collectAsStateWithLifecycle()
+            BackHandler {
+                onArchivedScreenChange(false)
+            }
+            ArchivedCustomersScreen(
+                archivedPeople = archivedPeople,
+                searchQuery = archivedSearchQuery,
+                onSearchQueryChange = { viewModel.setArchivedSearchQuery(it) },
+                onBack = { onArchivedScreenChange(false) },
+                onRestorePerson = { id -> viewModel.restorePerson(id) },
+                onDeletePerson = { id -> viewModel.deletePerson(id) }
+            )
+        } else if (selectedPersonWithBalance != null) {
+            BackHandler {
+                viewModel.selectPerson(null)
+            }
+            PersonDetailScreen(
+                personWithBalance = selectedPersonWithBalance!!,
+                onBack = { viewModel.selectPerson(null) },
+                onEditPerson = { person -> viewModel.openEditPerson(person) },
+                onDeletePerson = { id -> viewModel.deletePerson(id) },
+                onAddTransaction = { personId ->
+                    viewModel.openAddTransaction(personId = personId)
+                },
+                onEditTransaction = { txWithRepayments ->
+                    viewModel.openEditTransaction(txWithRepayments.transaction)
+                },
+                onDeleteTransaction = { txId -> viewModel.deleteTransaction(txId) },
+                onRecordPayment = { txWithRepayments ->
+                    viewModel.openRecordPayment(txWithRepayments)
+                }
+            )
+        } else {
+            val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+            val summary by viewModel.overallSummary.collectAsStateWithLifecycle()
+            val people by viewModel.peopleWithBalances.collectAsStateWithLifecycle()
+            val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+            HomeScreen(
+                session = session,
+                syncState = syncState,
+                summary = summary,
+                peopleWithBalances = people,
+                searchQuery = searchQuery,
+                onSearchQueryChange = { viewModel.setSearchQuery(it) },
+                onPersonClick = { personId -> viewModel.selectPerson(personId) },
+                onAddPersonClick = { viewModel.openAddPerson() },
+                onRecordLentClick = {
+                    viewModel.openAddTransaction(defaultType = TransactionType.LENT)
+                },
+                onRecordBorrowedClick = {
+                    viewModel.openAddTransaction(defaultType = TransactionType.BORROWED)
+                },
+                onOpenSettingsClick = { viewModel.openSettingsDialog() },
+                onTransactionClick = { txWithRepayments ->
+                    viewModel.selectPerson(txWithRepayments.transaction.personId)
+                },
+                onUpdateDisplayName = { newName ->
+                    viewModel.updateDisplayName(newName) { }
+                },
+                onSyncClick = { viewModel.syncNow() },
+                onDeletePerson = { personId -> viewModel.deletePerson(personId) },
+                onDeletePeople = { personIds -> viewModel.deletePeople(personIds) },
+                onArchivePeople = { personIds -> viewModel.archivePeople(personIds) },
+                onOpenArchivedClick = { onArchivedScreenChange(true) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedDialogsHost(
+    viewModel: MainViewModel,
+    session: com.duyuni.app.data.UserSession,
+    currentLanguage: String,
+    isPendingUnified: Boolean
+) {
+    val strings = com.duyuni.app.util.LocalStrings.current
+    val showAddPerson by viewModel.showAddPersonDialog.collectAsStateWithLifecycle()
+    val showAddTransaction by viewModel.showAddTransactionDialog.collectAsStateWithLifecycle()
+    val showRecordPayment by viewModel.showRecordPaymentDialog.collectAsStateWithLifecycle()
+    val showAuth by viewModel.showAuthDialog.collectAsStateWithLifecycle()
+    val showSettings by viewModel.showSettingsDialog.collectAsStateWithLifecycle()
+    val showGuestRequired by viewModel.showGuestAccountRequiredDialog.collectAsStateWithLifecycle()
+    val showConfirmGoogleLinkDialog by viewModel.showConfirmGoogleLinkDialog.collectAsStateWithLifecycle()
+
+    if (showAddPerson) {
+        val editingPerson by viewModel.editingPerson.collectAsStateWithLifecycle()
+        AddEditPersonDialog(
+            personToEdit = editingPerson,
+            onDismiss = {
+                viewModel.dismissAddPersonDialog()
+            },
+            onSave = { first, last, phone, notes ->
+                viewModel.savePerson(first, last, phone, notes)
+            }
+        )
+    }
+
+    if (showAddTransaction) {
+        val editingTx by viewModel.editingTransaction.collectAsStateWithLifecycle()
+        val people by viewModel.peopleWithBalances.collectAsStateWithLifecycle()
+        val preselectedPersonId by viewModel.preselectedPersonId.collectAsStateWithLifecycle()
+        val preselectedTxType by viewModel.preselectedTransactionType.collectAsStateWithLifecycle()
+        val isSavingTransaction by viewModel.isSavingTransaction.collectAsStateWithLifecycle()
+        AddEditTransactionDialog(
+            transactionToEdit = editingTx,
+            peopleList = people,
+            preselectedPersonId = preselectedPersonId,
+            defaultType = preselectedTxType,
+            isSaving = isSavingTransaction,
+            onDismiss = {
+                viewModel.dismissAddTransactionDialog()
+            },
+            onSave = { personId, personName, type, amount, date, dueDate, reminderDays, note, currencyCode ->
+                viewModel.saveTransaction(
+                    personId = personId,
+                    personName = personName,
+                    type = type,
+                    amount = amount,
+                    date = date,
+                    dueDate = dueDate,
+                    reminderDays = reminderDays,
+                    note = note,
+                    currencyCode = currencyCode
+                )
+            },
+            onAddNewPerson = { firstName, lastName, phone, onCreated ->
+                viewModel.savePerson(firstName, lastName, phone, "") { newPerson ->
+                    onCreated(newPerson)
+                }
+            }
+        )
+    }
+
+    if (showRecordPayment) {
+        val txForPayment by viewModel.transactionForPayment.collectAsStateWithLifecycle()
+        val isRecordPaymentOverpaid by viewModel.isRecordPaymentOverpaid.collectAsStateWithLifecycle()
+        val isSavingRepayment by viewModel.isSavingRepayment.collectAsStateWithLifecycle()
+        val item = txForPayment
+        if (item != null) {
+            RecordPaymentDialog(
+                transactionWithRepayments = item,
+                currencyCode = item.transaction.currencyCode,
+                isSaving = isSavingRepayment,
+                isOverpaid = isRecordPaymentOverpaid,
+                onDismiss = {
+                    viewModel.dismissRecordPayment()
+                },
+                onConfirmPayment = { amount, date, note ->
+                    viewModel.saveRepayment(
+                        transactionId = item.transaction.id,
+                        personId = item.transaction.personId,
+                        amount = amount,
+                        date = date,
+                        note = note,
+                        currencyCode = item.transaction.currencyCode
+                    )
+                }
+            )
+        }
+    }
+
+    if (showAuth) {
+        AuthDialog(
+            onDismiss = { viewModel.dismissAuthDialog() },
+            onSignIn = { email, pass, onDone ->
+                viewModel.signIn(email, pass, onDone)
+            },
+            onSignUp = { email, pass, onDone ->
+                viewModel.signUp(email, pass, onDone)
+            },
+            onGoogleSignIn = { _, onDone ->
+                viewModel.signInWithGoogle(onDone)
+            }
+        )
+    }
+
+    if (showSettings) {
+        val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+        val pendingEmail by viewModel.pendingEmail.collectAsStateWithLifecycle()
+        val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+        val appLockEnabled by viewModel.appLockEnabled.collectAsStateWithLifecycle()
+        val changeEmailState by viewModel.changeEmailState.collectAsStateWithLifecycle()
+        val managePasswordState by viewModel.managePasswordState.collectAsStateWithLifecycle()
+        val deleteAccountState by viewModel.deleteAccountState.collectAsStateWithLifecycle()
+        SettingsDialog(
+            session = session,
+            syncState = syncState,
+            currentLanguage = currentLanguage,
+            onLanguageSelected = { lang -> viewModel.setLanguage(lang) },
+            onDismiss = { viewModel.dismissSettingsDialog() },
+            onSyncNow = { viewModel.syncNow() },
+            onOpenAuth = { viewModel.openAuthDialog() },
+            onSignOut = { viewModel.signOut() },
+            onUpdateDisplayName = { newName -> viewModel.updateDisplayName(newName) { } },
+            isGoogleUser = viewModel.isGoogleUser(),
+            hasPasswordProvider = viewModel.hasPasswordProvider(),
+            pendingEmail = pendingEmail,
+            isPendingUnifiedAccountChange = isPendingUnified,
+            onStartUnifiedAccountChange = { newEmail, pass, ctx ->
+                viewModel.startUnifiedAccountChange(newEmail, pass, ctx)
+            },
+            onCompleteUnifiedGoogleReplacement = { ctx ->
+                viewModel.completeUnifiedGoogleReplacement(ctx)
+            },
+            onCheckPendingVerification = { viewModel.checkPendingEmailVerification() },
+            onCancelPendingVerification = { viewModel.cancelPendingEmailVerification() },
+            onUpdateEmailWithPassword = { newEmail, pass -> viewModel.updateEmailWithPassword(newEmail, pass) },
+            onUpdateEmailWithGoogle = { newEmail, ctx -> viewModel.updateEmailWithGoogle(newEmail, ctx) },
+            onChangePassword = { currPass, newPass -> viewModel.changePassword(currPass, newPass) },
+            onCreatePassword = { newPass, ctx -> viewModel.createPassword(newPass, ctx) },
+            onReplaceGoogleAccount = { pass, ctx -> viewModel.replaceGoogleProviderWithNewAccount(pass, ctx) },
+            onDeleteWithPassword = { pass -> viewModel.deleteAccountWithPassword(pass) },
+            onDeleteWithGoogle = { ctx -> viewModel.deleteAccountWithGoogle(ctx) },
+            updateState = updateState,
+            onCheckUpdate = { viewModel.checkForUpdateManual() },
+            onInstallUpdate = { viewModel.downloadAndInstallUpdate() },
+            appLockEnabled = appLockEnabled,
+            onSetAppLockPin = { pin -> viewModel.setAppLockPin(pin) },
+            onVerifyAppLockPin = { pin -> viewModel.verifyAppLockPin(pin) },
+            onDisableAppLock = { viewModel.disableAppLock() },
+            changeEmailState = changeEmailState,
+            onSubmitUpdateEmailWithPassword = { newEmail, pass ->
+                viewModel.submitUpdateEmailWithPassword(newEmail, pass)
+            },
+            onSubmitUpdateEmailWithGoogle = { newEmail ->
+                viewModel.submitUpdateEmailWithGoogle(newEmail)
+            },
+            onSubmitStartUnifiedAccountChange = { newEmail, pass ->
+                viewModel.submitStartUnifiedAccountChange(newEmail, pass)
+            },
+            onSubmitCheckPendingVerification = {
+                viewModel.submitCheckPendingEmailVerification()
+            },
+            onResetChangeEmailState = { viewModel.resetChangeEmailState() },
+            managePasswordState = managePasswordState,
+            onSubmitChangePassword = { currPass, newPass ->
+                viewModel.submitChangePassword(currPass, newPass)
+            },
+            onSubmitCreatePassword = { newPass ->
+                viewModel.submitCreatePassword(newPass)
+            },
+            onResetManagePasswordState = { viewModel.resetManagePasswordState() },
+            deleteAccountState = deleteAccountState,
+            onSubmitDeleteWithPassword = { pass ->
+                viewModel.submitDeleteAccountWithPassword(pass)
+            },
+            onSubmitDeleteWithGoogle = {
+                viewModel.submitDeleteAccountWithGoogle()
+            },
+            onResetDeleteAccountState = { viewModel.resetDeleteAccountState() }
+        )
+    }
+
+    if (showConfirmGoogleLinkDialog) {
+        val pendingEmail by viewModel.pendingEmail.collectAsStateWithLifecycle()
+        val isLinkingGoogle by viewModel.isLinkingGoogle.collectAsStateWithLifecycle()
+        val confirmGoogleLinkError by viewModel.confirmGoogleLinkError.collectAsStateWithLifecycle()
+        val newConfirmedEmail = viewModel.getPendingUnifiedEmail() ?: pendingEmail ?: session.email ?: ""
+        com.duyuni.app.ui.dialogs.ConfirmGoogleLinkDialog(
+            newEmail = newConfirmedEmail,
+            isLoading = isLinkingGoogle,
+            errorMessage = confirmGoogleLinkError,
+            onConfirm = {
+                viewModel.confirmUnifiedGoogleReplacement()
+            },
+            onDismiss = {
+                viewModel.dismissConfirmGoogleLinkDialog()
+            }
+        )
+    }
+
+    if (showGuestRequired) {
+        GuestAccountRequiredDialog(
+            onDismiss = { viewModel.dismissGuestAccountRequiredDialog() },
+            onSignUp = {
+                viewModel.openAuthFromGuestPrompt()
+            },
+            onSignIn = {
+                viewModel.openAuthFromGuestPrompt()
+            }
+        )
+    }
+
+    val showAppLockRecovery by viewModel.showAppLockRecoveryDialog.collectAsStateWithLifecycle()
+    val showAppLockSetPin by viewModel.showAppLockSetPinDialog.collectAsStateWithLifecycle()
+    val isAnyOtherDialogOpen = showSettings || showAuth || showAddPerson ||
+            showAddTransaction || showRecordPayment || showConfirmGoogleLinkDialog ||
+            showGuestRequired || showAppLockRecovery || showAppLockSetPin
+
+    if (!isAnyOtherDialogOpen) {
+        val updateDialogInfo by viewModel.updateDialogInfo.collectAsStateWithLifecycle()
+        val info = updateDialogInfo
+        if (info != null) {
+            AlertDialog(
+                onDismissRequest = { /* Blocked */ },
+                properties = DialogProperties(
+                    dismissOnBackPress = false,
+                    dismissOnClickOutside = false
+                ),
+                title = {
+                    Text(
+                        text = strings.updateAvailableDialogTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = String.format(strings.updateAvailableDialogMessage, info.versionName),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { viewModel.onUserAcceptedUpdate() },
+                        modifier = Modifier.testTag("update_dialog_now_button")
+                    ) {
+                        Text(text = strings.updateNow)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { viewModel.onUserPostponedUpdate() },
+                        modifier = Modifier.testTag("update_dialog_later_button")
+                    ) {
+                        Text(text = strings.buttonLater)
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppLockDialogsHost(viewModel: MainViewModel) {
+    val showAppLockRecovery by viewModel.showAppLockRecoveryDialog.collectAsStateWithLifecycle()
+    val showAppLockSetPin by viewModel.showAppLockSetPinDialog.collectAsStateWithLifecycle()
+
+    if (showAppLockRecovery) {
+        val appLockRecoveryState by viewModel.appLockRecoveryState.collectAsStateWithLifecycle()
+        AppLockRecoveryDialog(
+            isGoogleUser = viewModel.isGoogleUser(),
+            onDismiss = {
+                viewModel.dismissAppLockRecoveryDialog()
+            },
+            onVerifyPassword = { password ->
+                viewModel.reauthenticateForAppLockRecoveryPassword(password)
+            },
+            onVerifyGoogle = { ctx ->
+                viewModel.reauthenticateForAppLockRecoveryGoogle(ctx)
+            },
+            onSuccess = {
+                viewModel.onAppLockRecoverySuccess()
+            },
+            externalState = appLockRecoveryState,
+            onSubmitVerifyPassword = { password ->
+                viewModel.submitAppLockRecoveryPassword(password)
+            },
+            onSubmitVerifyGoogle = {
+                viewModel.submitAppLockRecoveryGoogle()
+            },
+            onResetExternalState = {
+                viewModel.resetAppLockRecoveryState()
+            }
+        )
+    }
+
+    if (showAppLockSetPin) {
+        AppLockSetPinDialog(
+            onDismiss = { viewModel.dismissAppLockSetPinDialog() },
+            onPinSet = { newPin ->
+                viewModel.setAppLockPin(newPin)
+            }
+        )
+    }
 }

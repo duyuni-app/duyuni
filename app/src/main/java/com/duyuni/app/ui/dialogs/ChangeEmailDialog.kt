@@ -38,12 +38,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.duyuni.app.ui.MainViewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -56,6 +58,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.duyuni.app.data.EmailUpdateResult
 import com.duyuni.app.util.AppStrings
+import com.duyuni.app.util.DialogMessageKey
 import com.duyuni.app.util.LocalStrings
 import kotlinx.coroutines.launch
 
@@ -67,12 +70,18 @@ fun ChangeEmailDialog(
     onCheckPendingVerification: (suspend () -> Result<Boolean>)? = null,
     onCancelPendingVerification: (() -> Unit)? = null,
     onDismiss: () -> Unit,
-    onUpdateEmailWithPassword: suspend (String, String) -> Result<EmailUpdateResult>,
-    onUpdateEmailWithGoogle: suspend (String, Context) -> Result<EmailUpdateResult>,
+    onUpdateEmailWithPassword: suspend (String, String) -> Result<EmailUpdateResult> = { _, _ -> Result.success(EmailUpdateResult("", false)) },
+    onUpdateEmailWithGoogle: suspend (String, Context) -> Result<EmailUpdateResult> = { _, _ -> Result.success(EmailUpdateResult("", false)) },
     isGoogleUser: Boolean = false,
     isPendingUnifiedAccountChange: Boolean = false,
     onStartUnifiedAccountChange: (suspend (String, String, Context) -> Result<EmailUpdateResult>)? = null,
-    onCompleteUnifiedGoogleReplacement: (suspend (Context) -> Result<Unit>)? = null
+    onCompleteUnifiedGoogleReplacement: (suspend (Context) -> Result<Unit>)? = null,
+    externalState: MainViewModel.AccountMutationState? = null,
+    onSubmitUpdateEmailWithPassword: ((String, String) -> Unit)? = null,
+    onSubmitUpdateEmailWithGoogle: ((String) -> Unit)? = null,
+    onSubmitStartUnifiedAccountChange: ((String, String) -> Unit)? = null,
+    onSubmitCheckPendingVerification: (() -> Unit)? = null,
+    onResetExternalState: (() -> Unit)? = null
 ) {
     val strings = LocalStrings.current
     val context = LocalContext.current
@@ -81,9 +90,30 @@ fun ChangeEmailDialog(
     var newEmail by rememberSaveable { mutableStateOf("") }
     var currentPassword by remember { mutableStateOf("") }
     var passwordVisible by rememberSaveable { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    var verificationPendingNotice by rememberSaveable { mutableStateOf<String?>(null) }
+    var localLoading by remember { mutableStateOf(false) }
+    var localErrorKey by rememberSaveable { mutableStateOf<DialogMessageKey?>(null) }
+    var localErrorThrowable by remember { mutableStateOf<Throwable?>(null) }
+    var localVerificationPendingKey by rememberSaveable { mutableStateOf<DialogMessageKey?>(null) }
+
+    val resolvedLocalError = when {
+        localErrorThrowable != null -> com.duyuni.app.util.AuthErrorResolver.resolve(
+            localErrorThrowable,
+            strings,
+            localErrorKey?.resolve(strings) ?: strings.errorGenericEmail
+        )
+        localErrorKey != null -> localErrorKey!!.resolve(strings)
+        else -> null
+    }
+    val isLoading = externalState?.isLoading ?: localLoading
+    val errorMessage = resolvedLocalError ?: externalState?.errorMessage
+    val verificationPendingNotice = externalState?.verificationPendingNotice ?: localVerificationPendingKey?.resolve(strings)
+
+    LaunchedEffect(externalState?.isCompleted) {
+        if (externalState?.isCompleted == true) {
+            onResetExternalState?.invoke()
+            onDismiss()
+        }
+    }
 
     val isUnified = isGoogleUser && hasPasswordProvider
 
@@ -234,20 +264,29 @@ fun ChangeEmailDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                if (onCheckPendingVerification != null) {
+                                if (onCheckPendingVerification != null || onSubmitCheckPendingVerification != null) {
                                     TextButton(
                                         onClick = {
-                                            scope.launch {
-                                                isLoading = true
-                                                val res = onCheckPendingVerification()
-                                                isLoading = false
-                                                if (res.isSuccess && res.getOrNull() == true) {
-                                                    onDismiss()
-                                                } else {
-                                                    errorMessage = strings.emailChangePendingNotConfirmed
+                                            if (isLoading) return@TextButton
+                                            localErrorKey = null
+                                            localErrorThrowable = null
+                                            if (onSubmitCheckPendingVerification != null) {
+                                                onSubmitCheckPendingVerification()
+                                            } else if (onCheckPendingVerification != null) {
+                                                scope.launch {
+                                                    localLoading = true
+                                                    val res = onCheckPendingVerification()
+                                                    localLoading = false
+                                                    if (res.isSuccess && res.getOrNull() == true) {
+                                                        onDismiss()
+                                                    } else {
+                                                        localErrorKey = DialogMessageKey.EMAIL_CHANGE_PENDING_NOT_CONFIRMED
+                                                        localErrorThrowable = null
+                                                    }
                                                 }
                                             }
                                         },
+                                        enabled = !isLoading,
                                         modifier = Modifier.testTag("check_pending_button")
                                     ) {
                                         Text(if (isUnified) strings.emailChangeCheckAndLinkGoogle else strings.emailChangeCheckNow)
@@ -256,8 +295,11 @@ fun ChangeEmailDialog(
                                 if (onCancelPendingVerification != null) {
                                     TextButton(
                                         onClick = {
-                                            onCancelPendingVerification()
+                                            if (!isLoading) {
+                                                onCancelPendingVerification()
+                                            }
                                         },
+                                        enabled = !isLoading,
                                         modifier = Modifier.testTag("cancel_pending_button")
                                     ) {
                                         Text(strings.emailChangeCancelPending)
@@ -273,7 +315,9 @@ fun ChangeEmailDialog(
                     value = newEmail,
                     onValueChange = {
                         newEmail = it
-                        errorMessage = null
+                        localErrorKey = null
+                        localErrorThrowable = null
+                        if (externalState?.errorMessage != null) onResetExternalState?.invoke()
                     },
                     label = { Text(strings.emailNewLabel) },
                     placeholder = { Text("example@mail.com") },
@@ -304,7 +348,9 @@ fun ChangeEmailDialog(
                         value = currentPassword,
                         onValueChange = {
                             currentPassword = it
-                            errorMessage = null
+                            localErrorKey = null
+                            localErrorThrowable = null
+                            if (externalState?.errorMessage != null) onResetExternalState?.invoke()
                         },
                         label = { Text(strings.passwordCurrentLabel) },
                         leadingIcon = {
@@ -326,21 +372,43 @@ fun ChangeEmailDialog(
                         keyboardActions = KeyboardActions(
                             onDone = {
                                 if (!isLoading) {
-                                    submitEmailChange(
-                                        newEmail = newEmail,
-                                        currentEmail = currentEmail,
-                                        currentPassword = currentPassword,
-                                        hasPasswordProvider = hasPasswordProvider,
-                                        context = context,
-                                        onUpdateEmailWithPassword = onUpdateEmailWithPassword,
-                                        onUpdateEmailWithGoogle = onUpdateEmailWithGoogle,
-                                        setLoading = { isLoading = it },
-                                        setError = { errorMessage = it },
-                                        setVerificationPending = { verificationPendingNotice = it },
-                                        onDismiss = onDismiss,
-                                        scope = scope,
-                                        strings = strings
-                                    )
+                                    if (isUnified && (onSubmitStartUnifiedAccountChange != null || onStartUnifiedAccountChange != null)) {
+                                        submitUnifiedAccountChange(
+                                            newEmail = newEmail,
+                                            currentPassword = currentPassword,
+                                            context = context,
+                                            onStartUnifiedAccountChange = onStartUnifiedAccountChange,
+                                            onSubmitStartUnifiedAccountChange = onSubmitStartUnifiedAccountChange,
+                                            setLoading = { localLoading = it },
+                                            setError = { key, err ->
+                                                localErrorKey = key
+                                                localErrorThrowable = err
+                                            },
+                                            setVerificationPending = { localVerificationPendingKey = it },
+                                            onDismiss = onDismiss,
+                                            scope = scope
+                                        )
+                                    } else {
+                                        submitEmailChange(
+                                            newEmail = newEmail,
+                                            currentEmail = currentEmail,
+                                            currentPassword = currentPassword,
+                                            hasPasswordProvider = hasPasswordProvider,
+                                            context = context,
+                                            onUpdateEmailWithPassword = onUpdateEmailWithPassword,
+                                            onUpdateEmailWithGoogle = onUpdateEmailWithGoogle,
+                                            onSubmitUpdateEmailWithPassword = onSubmitUpdateEmailWithPassword,
+                                            onSubmitUpdateEmailWithGoogle = onSubmitUpdateEmailWithGoogle,
+                                            setLoading = { localLoading = it },
+                                            setError = { key, err ->
+                                                localErrorKey = key
+                                                localErrorThrowable = err
+                                            },
+                                            setVerificationPending = { localVerificationPendingKey = it },
+                                            onDismiss = onDismiss,
+                                            scope = scope
+                                        )
+                                    }
                                 }
                             }
                         ),
@@ -411,17 +479,21 @@ fun ChangeEmailDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (isUnified && onStartUnifiedAccountChange != null) {
+                    if (isUnified && (onSubmitStartUnifiedAccountChange != null || onStartUnifiedAccountChange != null)) {
                         submitUnifiedAccountChange(
                             newEmail = newEmail,
                             currentPassword = currentPassword,
                             context = context,
                             onStartUnifiedAccountChange = onStartUnifiedAccountChange,
-                            setLoading = { isLoading = it },
-                            setError = { errorMessage = it },
-                            setVerificationPending = { verificationPendingNotice = it },
-                            scope = scope,
-                            strings = strings
+                            onSubmitStartUnifiedAccountChange = onSubmitStartUnifiedAccountChange,
+                            setLoading = { localLoading = it },
+                            setError = { key, err ->
+                                localErrorKey = key
+                                localErrorThrowable = err
+                            },
+                            setVerificationPending = { localVerificationPendingKey = it },
+                            onDismiss = onDismiss,
+                            scope = scope
                         )
                     } else {
                         submitEmailChange(
@@ -432,12 +504,16 @@ fun ChangeEmailDialog(
                             context = context,
                             onUpdateEmailWithPassword = onUpdateEmailWithPassword,
                             onUpdateEmailWithGoogle = onUpdateEmailWithGoogle,
-                            setLoading = { isLoading = it },
-                            setError = { errorMessage = it },
-                            setVerificationPending = { verificationPendingNotice = it },
+                            onSubmitUpdateEmailWithPassword = onSubmitUpdateEmailWithPassword,
+                            onSubmitUpdateEmailWithGoogle = onSubmitUpdateEmailWithGoogle,
+                            setLoading = { localLoading = it },
+                            setError = { key, err ->
+                                localErrorKey = key
+                                localErrorThrowable = err
+                            },
+                            setVerificationPending = { localVerificationPendingKey = it },
                             onDismiss = onDismiss,
-                            scope = scope,
-                            strings = strings
+                            scope = scope
                         )
                     }
                 },
@@ -475,29 +551,39 @@ private fun submitEmailChange(
     context: Context,
     onUpdateEmailWithPassword: suspend (String, String) -> Result<EmailUpdateResult>,
     onUpdateEmailWithGoogle: suspend (String, Context) -> Result<EmailUpdateResult>,
+    onSubmitUpdateEmailWithPassword: ((String, String) -> Unit)?,
+    onSubmitUpdateEmailWithGoogle: ((String) -> Unit)?,
     setLoading: (Boolean) -> Unit,
-    setError: (String) -> Unit,
-    setVerificationPending: (String) -> Unit,
+    setError: (DialogMessageKey?, Throwable?) -> Unit,
+    setVerificationPending: (DialogMessageKey) -> Unit,
     onDismiss: () -> Unit,
-    scope: kotlinx.coroutines.CoroutineScope,
-    strings: AppStrings
+    scope: kotlinx.coroutines.CoroutineScope
 ) {
     val sanitized = com.duyuni.app.data.AuthManager.sanitizeEmail(newEmail)
     if (sanitized.isBlank()) {
-        setError(strings.errorEmailRequired)
+        setError(DialogMessageKey.EMAIL_REQUIRED, null)
         return
     }
     if (!Patterns.EMAIL_ADDRESS.matcher(sanitized).matches()) {
-        setError(strings.errorEmailInvalid)
+        setError(DialogMessageKey.EMAIL_INVALID, null)
         return
     }
     if (hasPasswordProvider && currentPassword.isBlank()) {
-        setError(strings.errorPasswordRequired)
+        setError(DialogMessageKey.PASSWORD_REQUIRED, null)
+        return
+    }
+
+    setError(null, null)
+    if (hasPasswordProvider && onSubmitUpdateEmailWithPassword != null) {
+        onSubmitUpdateEmailWithPassword(sanitized, currentPassword)
+        return
+    }
+    if (!hasPasswordProvider && onSubmitUpdateEmailWithGoogle != null) {
+        onSubmitUpdateEmailWithGoogle(sanitized)
         return
     }
 
     setLoading(true)
-    setError("")
     scope.launch {
         val result = if (hasPasswordProvider) {
             onUpdateEmailWithPassword(sanitized, currentPassword)
@@ -508,17 +594,12 @@ private fun submitEmailChange(
         if (result.isSuccess) {
             val emailRes = result.getOrNull()
             if (emailRes != null && emailRes.isVerificationPending) {
-                setVerificationPending(strings.verifyEmailSentSuccess)
+                setVerificationPending(DialogMessageKey.VERIFY_EMAIL_SENT_SUCCESS)
             } else {
                 onDismiss()
             }
         } else {
-            val msg = com.duyuni.app.util.AuthErrorResolver.resolve(
-                result.exceptionOrNull(),
-                strings,
-                strings.errorGenericEmail
-            )
-            setError(msg)
+            setError(DialogMessageKey.GENERIC_EMAIL, result.exceptionOrNull())
         }
     }
 }
@@ -527,44 +608,48 @@ private fun submitUnifiedAccountChange(
     newEmail: String,
     currentPassword: String,
     context: Context,
-    onStartUnifiedAccountChange: suspend (String, String, Context) -> Result<EmailUpdateResult>,
+    onStartUnifiedAccountChange: (suspend (String, String, Context) -> Result<EmailUpdateResult>)?,
+    onSubmitStartUnifiedAccountChange: ((String, String) -> Unit)?,
     setLoading: (Boolean) -> Unit,
-    setError: (String) -> Unit,
-    setVerificationPending: (String) -> Unit,
-    scope: kotlinx.coroutines.CoroutineScope,
-    strings: AppStrings
+    setError: (DialogMessageKey?, Throwable?) -> Unit,
+    setVerificationPending: (DialogMessageKey) -> Unit,
+    onDismiss: () -> Unit,
+    scope: kotlinx.coroutines.CoroutineScope
 ) {
     val sanitized = com.duyuni.app.data.AuthManager.sanitizeEmail(newEmail)
     if (sanitized.isBlank()) {
-        setError(strings.errorEmailRequired)
+        setError(DialogMessageKey.EMAIL_REQUIRED, null)
         return
     }
     if (!Patterns.EMAIL_ADDRESS.matcher(sanitized).matches()) {
-        setError(strings.errorEmailInvalid)
+        setError(DialogMessageKey.EMAIL_INVALID, null)
         return
     }
     if (currentPassword.isBlank()) {
-        setError(strings.errorPasswordRequired)
+        setError(DialogMessageKey.PASSWORD_REQUIRED, null)
         return
     }
 
+    setError(null, null)
+    if (onSubmitStartUnifiedAccountChange != null) {
+        onSubmitStartUnifiedAccountChange(sanitized, currentPassword)
+        return
+    }
+    if (onStartUnifiedAccountChange == null) return
+
     setLoading(true)
-    setError("")
     scope.launch {
         val result = onStartUnifiedAccountChange(sanitized, currentPassword, context)
         setLoading(false)
         if (result.isSuccess) {
             val emailRes = result.getOrNull()
             if (emailRes != null && emailRes.isVerificationPending) {
-                setVerificationPending(strings.successEmailVerifiedSent)
+                setVerificationPending(DialogMessageKey.SUCCESS_EMAIL_VERIFIED_SENT)
+            } else {
+                onDismiss()
             }
         } else {
-            val msg = com.duyuni.app.util.AuthErrorResolver.resolve(
-                result.exceptionOrNull(),
-                strings,
-                strings.errorGenericAccountChange
-            )
-            setError(msg)
+            setError(DialogMessageKey.GENERIC_ACCOUNT_CHANGE, result.exceptionOrNull())
         }
     }
 }

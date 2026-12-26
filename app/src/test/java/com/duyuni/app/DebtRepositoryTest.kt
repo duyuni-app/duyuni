@@ -622,7 +622,7 @@ class DebtRepositoryTest {
         db.repaymentDao().insertRepaymentsRaw(listOf(activeRep, recentDeletedRep, oldCleanDeletedRep, oldDirtyDeletedRep))
 
         // Phase 1: onlyClean = true purges ONLY old clean tombstones (leaves dirty old tombstones for next sync)
-        val cleanPurgedCount = repository.purgeOldTombstones(onlyClean = true)
+        val cleanPurgedCount = repository.purgeOldTombstones(userId = userId, onlyClean = true)
         assertEquals(3, cleanPurgedCount)
 
         val peopleAfterClean = db.personDao().getAllPeopleListDirect(userId).map { it.id }.toSet()
@@ -633,7 +633,7 @@ class DebtRepositoryTest {
         assertEquals(setOf("rep_active", "rep_recent_del", "rep_old_dirty"), repsAfterClean)
 
         // Phase 2: onlyClean = false purges remaining expired tombstones, keeping active and recent tombstones
-        val allOldPurgedCount = repository.purgeOldTombstones(onlyClean = false)
+        val allOldPurgedCount = repository.purgeOldTombstones(userId = userId, onlyClean = false)
         assertEquals(3, allOldPurgedCount)
 
         assertEquals(setOf("p_active", "p_recent_del"), db.personDao().getAllPeopleListDirect(userId).map { it.id }.toSet())

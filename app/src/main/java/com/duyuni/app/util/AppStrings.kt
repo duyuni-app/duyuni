@@ -195,6 +195,7 @@ interface AppStrings {
     val snackbarTxRecorded: String
     val snackbarTxUpdated: String
     val snackbarTxDeleted: String
+    val snackbarDebtNotFound: String
     val snackbarPaymentRecorded: String
     val snackbarSignedOut: String
     val snackbarSignedIn: String
@@ -676,6 +677,7 @@ object AppStringsProvider {
         override val snackbarTxRecorded = "تم تسجيل العملية بنجاح"
         override val snackbarTxUpdated = "تم تحديث المعاملة بنجاح"
         override val snackbarTxDeleted = "تم حذف المعاملة"
+        override val snackbarDebtNotFound = "هذا الدين لم يعد موجوداً"
         override val snackbarPaymentRecorded = "تم تسجيل السداد بنجاح"
         override val snackbarSignedOut = "تم تسجيل الخروج"
         override val snackbarSignedIn = "تم تسجيل الدخول بنجاح"
@@ -1154,6 +1156,7 @@ object AppStringsProvider {
         override val snackbarTxRecorded = "Transaction recorded successfully"
         override val snackbarTxUpdated = "Transaction updated successfully"
         override val snackbarTxDeleted = "Transaction removed"
+        override val snackbarDebtNotFound = "This debt no longer exists"
         override val snackbarPaymentRecorded = "Payment recorded successfully"
         override val snackbarSignedOut = "Signed out"
         override val snackbarSignedIn = "Signed in successfully"
@@ -1632,6 +1635,7 @@ object AppStringsProvider {
         override val snackbarTxRecorded = "Transaction enregistrée avec succès"
         override val snackbarTxUpdated = "Transaction mise à jour avec succès"
         override val snackbarTxDeleted = "Transaction supprimée"
+        override val snackbarDebtNotFound = "Cette dette n'existe plus"
         override val snackbarPaymentRecorded = "Paiement enregistré avec succès"
         override val snackbarSignedOut = "Déconnecté"
         override val snackbarSignedIn = "Connexion réussie"
