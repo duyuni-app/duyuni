@@ -47,14 +47,44 @@ fun AppLockSetPinDialog(
     onPinSet: (String) -> Unit
 ) {
     val strings = LocalStrings.current
-    var step by remember { mutableIntStateOf(1) } // 1 = Enter new PIN, 2 = Confirm PIN
-    var firstPin by remember { mutableStateOf("") }
-    var currentInput by remember { mutableStateOf("") }
+    var step by rememberSaveable { mutableIntStateOf(1) } // 1 = Enter new PIN, 2 = Confirm PIN
+    var firstPin by rememberSaveable { mutableStateOf("") }
+    var currentInput by rememberSaveable { mutableStateOf("") }
+    var isSubmitting by rememberSaveable { mutableStateOf(false) }
     var errorKey by rememberSaveable { mutableStateOf<DialogMessageKey?>(null) }
     val errorMessage = errorKey?.resolve(strings)
 
+    fun handleDigit(digit: String) {
+        if (isSubmitting || currentInput.length >= 4) return
+        errorKey = null
+        val next = currentInput + digit
+        if (next.length == 4) {
+            if (step == 1) {
+                if (isTrivialPin(next)) {
+                    errorKey = DialogMessageKey.PIN_TOO_SIMPLE
+                    currentInput = ""
+                } else {
+                    firstPin = next
+                    currentInput = ""
+                    step = 2
+                    errorKey = null
+                }
+            } else {
+                if (next == firstPin) {
+                    isSubmitting = true
+                    onPinSet(next)
+                } else {
+                    errorKey = DialogMessageKey.PIN_MISMATCH
+                    currentInput = ""
+                }
+            }
+        } else {
+            currentInput = next
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
         modifier = Modifier.testTag("app_lock_set_pin_dialog"),
         shape = RoundedCornerShape(20.dp),
         icon = {
@@ -110,7 +140,7 @@ fun AppLockSetPinDialog(
 
                 if (errorMessage != null) {
                     Text(
-                        text = errorMessage!!,
+                        text = errorMessage,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.Center,
@@ -137,28 +167,8 @@ fun AppLockSetPinDialog(
                                 KeypadCell(
                                     text = digit,
                                     testTag = "set_pin_digit_$digit",
-                                    onClick = {
-                                        if (currentInput.length < 4) {
-                                            errorKey = null
-                                            val next = currentInput + digit
-                                            if (next.length == 4) {
-                                                if (step == 1) {
-                                                    firstPin = next
-                                                    currentInput = ""
-                                                    step = 2
-                                                } else {
-                                                    if (next == firstPin) {
-                                                        onPinSet(next)
-                                                    } else {
-                                                        errorKey = DialogMessageKey.PIN_MISMATCH
-                                                        currentInput = ""
-                                                    }
-                                                }
-                                            } else {
-                                                currentInput = next
-                                            }
-                                        }
-                                    }
+                                    enabled = !isSubmitting,
+                                    onClick = { handleDigit(digit) }
                                 )
                             }
                         }
@@ -174,35 +184,15 @@ fun AppLockSetPinDialog(
                         KeypadCell(
                             text = "0",
                             testTag = "set_pin_digit_0",
-                            onClick = {
-                                if (currentInput.length < 4) {
-                                    errorKey = null
-                                    val next = currentInput + "0"
-                                    if (next.length == 4) {
-                                        if (step == 1) {
-                                            firstPin = next
-                                            currentInput = ""
-                                            step = 2
-                                        } else {
-                                            if (next == firstPin) {
-                                                onPinSet(next)
-                                            } else {
-                                                errorKey = DialogMessageKey.PIN_MISMATCH
-                                                currentInput = ""
-                                            }
-                                        }
-                                    } else {
-                                        currentInput = next
-                                    }
-                                }
-                            }
+                            enabled = !isSubmitting,
+                            onClick = { handleDigit("0") }
                         )
 
                         Surface(
                             modifier = Modifier
                                 .size(width = 64.dp, height = 52.dp)
                                 .clip(RoundedCornerShape(14.dp))
-                                .clickable(enabled = currentInput.isNotEmpty()) {
+                                .clickable(enabled = !isSubmitting && currentInput.isNotEmpty()) {
                                     if (currentInput.isNotEmpty()) {
                                         currentInput = currentInput.dropLast(1)
                                         errorKey = null
@@ -211,14 +201,14 @@ fun AppLockSetPinDialog(
                                 .testTag("set_pin_backspace"),
                             shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(
-                                alpha = if (currentInput.isNotEmpty()) 0.6f else 0.2f
+                                alpha = if (!isSubmitting && currentInput.isNotEmpty()) 0.6f else 0.2f
                             )
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.Backspace,
                                     contentDescription = strings.backspaceContentDescription,
-                                    tint = if (currentInput.isNotEmpty())
+                                    tint = if (!isSubmitting && currentInput.isNotEmpty())
                                         MaterialTheme.colorScheme.onSurface
                                     else
                                         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
@@ -233,6 +223,7 @@ fun AppLockSetPinDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
+                enabled = !isSubmitting,
                 modifier = Modifier.testTag("set_pin_cancel_button")
             ) {
                 Text(strings.cancel)
@@ -241,27 +232,37 @@ fun AppLockSetPinDialog(
     )
 }
 
+internal fun isTrivialPin(pin: String): Boolean {
+    if (pin.length < 4 || pin.any { !it.isDigit() }) return true
+    if (pin.all { it == pin[0] }) return true
+    val digits = pin.map { it - '0' }
+    val isAscending = digits.zipWithNext().all { (a, b) -> b - a == 1 }
+    val isDescending = digits.zipWithNext().all { (a, b) -> a - b == 1 }
+    return isAscending || isDescending
+}
+
 @Composable
 private fun KeypadCell(
     text: String,
     testTag: String,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Surface(
         modifier = Modifier
             .size(width = 64.dp, height = 52.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .testTag(testTag),
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (enabled) 0.6f else 0.25f)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
                 text = text,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f)
             )
         }
     }

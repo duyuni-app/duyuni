@@ -44,10 +44,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,9 +73,11 @@ fun ArchivedCustomersScreen(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalStrings.current
-    val isBalancesHidden by AppPrivacyManager.isBalancesHidden.collectAsState()
-    var personToRestore by remember { mutableStateOf<Person?>(null) }
-    var personToPermanentlyDelete by remember { mutableStateOf<Person?>(null) }
+    val isBalancesHidden by AppPrivacyManager.isBalancesHidden.collectAsStateWithLifecycle()
+    var personToRestoreId by rememberSaveable { mutableStateOf<String?>(null) }
+    var personToPermanentlyDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val personToRestore = personToRestoreId?.let { id -> archivedPeople.find { it.person.id == id }?.person }
+    val personToPermanentlyDelete = personToPermanentlyDeleteId?.let { id -> archivedPeople.find { it.person.id == id }?.person }
 
     AppBackground(modifier = modifier) {
         Scaffold(
@@ -175,16 +177,16 @@ fun ArchivedCustomersScreen(
                     contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp)
                 ) {
                     items(archivedPeople, key = { it.person.id }) { pwb ->
-                        val isSwipeEnabled = personToRestore == null && personToPermanentlyDelete == null
+                        val isSwipeEnabled = personToRestoreId == null && personToPermanentlyDeleteId == null
                         val dismissState = rememberSwipeToDismissBoxState(
                             confirmValueChange = { dismissValue ->
                                 when (dismissValue) {
                                     SwipeToDismissBoxValue.StartToEnd -> {
-                                        personToPermanentlyDelete = pwb.person
+                                        personToPermanentlyDeleteId = pwb.person.id
                                         false
                                     }
                                     SwipeToDismissBoxValue.EndToStart -> {
-                                        personToRestore = pwb.person
+                                        personToRestoreId = pwb.person.id
                                         false
                                     }
                                     SwipeToDismissBoxValue.Settled -> false
@@ -262,14 +264,14 @@ fun ArchivedCustomersScreen(
                                                 .size(1.dp)
                                                 .align(Alignment.TopStart)
                                                 .testTag("permanent_delete_person_${pwb.person.id}")
-                                                .clickable { personToPermanentlyDelete = pwb.person }
+                                                .clickable { personToPermanentlyDeleteId = pwb.person.id }
                                         )
                                         Box(
                                             modifier = Modifier
                                                 .size(1.dp)
                                                 .align(Alignment.TopEnd)
                                                 .testTag("restore_person_${pwb.person.id}")
-                                                .clickable { personToRestore = pwb.person }
+                                                .clickable { personToRestoreId = pwb.person.id }
                                         )
                                     }
                                 }
@@ -283,7 +285,7 @@ fun ArchivedCustomersScreen(
 
     personToRestore?.let { targetPerson ->
         AlertDialog(
-            onDismissRequest = { personToRestore = null },
+            onDismissRequest = { personToRestoreId = null },
             title = {
                 Text(
                     text = strings.restoreCustomerDialogTitle,
@@ -301,7 +303,7 @@ fun ArchivedCustomersScreen(
                     onClick = {
                         val id = targetPerson.id
                         onRestorePerson(id)
-                        personToRestore = null
+                        personToRestoreId = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                     modifier = Modifier.testTag("confirm_restore_person_button")
@@ -311,7 +313,7 @@ fun ArchivedCustomersScreen(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { personToRestore = null },
+                    onClick = { personToRestoreId = null },
                     modifier = Modifier.testTag("cancel_restore_person_button")
                 ) {
                     Text(strings.cancel)
@@ -322,7 +324,7 @@ fun ArchivedCustomersScreen(
 
     personToPermanentlyDelete?.let { targetPerson ->
         AlertDialog(
-            onDismissRequest = { personToPermanentlyDelete = null },
+            onDismissRequest = { personToPermanentlyDeleteId = null },
             title = {
                 Text(
                     text = strings.confirmDeletePersonTitle,
@@ -340,7 +342,7 @@ fun ArchivedCustomersScreen(
                     onClick = {
                         val id = targetPerson.id
                         onDeletePerson(id)
-                        personToPermanentlyDelete = null
+                        personToPermanentlyDeleteId = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.testTag("confirm_permanent_delete_person_button")
@@ -350,7 +352,7 @@ fun ArchivedCustomersScreen(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { personToPermanentlyDelete = null },
+                    onClick = { personToPermanentlyDeleteId = null },
                     modifier = Modifier.testTag("cancel_permanent_delete_person_button")
                 ) {
                     Text(strings.cancel)

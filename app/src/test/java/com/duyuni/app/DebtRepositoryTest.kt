@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.duyuni.app.data.AppDatabase
+import com.duyuni.app.data.DebtError
+import com.duyuni.app.data.DebtException
 import com.duyuni.app.data.DebtRepository
 import com.duyuni.app.data.FirestoreSyncManager
 import com.duyuni.app.model.DebtStatus
@@ -216,8 +218,8 @@ class DebtRepositoryTest {
 
         assertTrue(editResult.isFailure)
         assertEquals(
-            "Amount cannot be less than already repaid amount.",
-            editResult.exceptionOrNull()?.message
+            DebtError.AmountBelowAlreadyRepaid,
+            (editResult.exceptionOrNull() as? DebtException)?.error
         )
 
         val storedTx = db.transactionDao().getTransactionById(tx.id).first()
@@ -457,8 +459,8 @@ class DebtRepositoryTest {
             userId = userId
         )
         assertTrue(staleUpdateRes.isFailure)
-        assertTrue(staleUpdateRes.exceptionOrNull() is IllegalStateException)
-        assertEquals("Record no longer exists.", staleUpdateRes.exceptionOrNull()?.message)
+        assertTrue(staleUpdateRes.exceptionOrNull() is DebtException)
+        assertEquals(DebtError.RecordNotFound, (staleUpdateRes.exceptionOrNull() as? DebtException)?.error)
 
         val stored = db.personDao().getPersonByIdDirect(person.id)!!
         assertTrue(stored.isDeleted)
@@ -470,7 +472,7 @@ class DebtRepositoryTest {
             userId = userId
         )
         assertTrue(missingRes.isFailure)
-        assertEquals("Record no longer exists.", missingRes.exceptionOrNull()?.message)
+        assertEquals(DebtError.RecordNotFound, (missingRes.exceptionOrNull() as? DebtException)?.error)
     }
 
     @Test
@@ -498,8 +500,8 @@ class DebtRepositoryTest {
             userId = userId
         )
         assertTrue(staleEditRes.isFailure)
-        assertTrue(staleEditRes.exceptionOrNull() is IllegalStateException)
-        assertEquals("Record no longer exists.", staleEditRes.exceptionOrNull()?.message)
+        assertTrue(staleEditRes.exceptionOrNull() is DebtException)
+        assertEquals(DebtError.RecordNotFound, (staleEditRes.exceptionOrNull() as? DebtException)?.error)
 
         val stored = db.transactionDao().getTransactionByIdDirect(tx.id)!!
         assertTrue(stored.isDeleted)
@@ -512,7 +514,7 @@ class DebtRepositoryTest {
             userId = userId
         )
         assertTrue(missingRes.isFailure)
-        assertEquals("Record no longer exists.", missingRes.exceptionOrNull()?.message)
+        assertEquals(DebtError.RecordNotFound, (missingRes.exceptionOrNull() as? DebtException)?.error)
     }
 
     @Test
@@ -639,5 +641,109 @@ class DebtRepositoryTest {
         assertEquals(setOf("p_active", "p_recent_del"), db.personDao().getAllPeopleListDirect(userId).map { it.id }.toSet())
         assertEquals(setOf("tx_active", "tx_recent_del"), db.transactionDao().getAllTransactionsListDirect(userId).map { it.id }.toSet())
         assertEquals(setOf("rep_active", "rep_recent_del"), db.repaymentDao().getAllRepaymentsListDirect(userId).map { it.id }.toSet())
+    }
+
+    @Test
+    fun updateTransaction_movingToArchivedOrDeletedPerson_failsAndPreservesData() = runBlocking {
+        val userId = "user_archive_move"
+        val activeOwner = Person(id = "p_owner_active", userId = userId, firstName = "Karim")
+        val archivedTarget = Person(id = "p_target_archived", userId = userId, firstName = "Nabil", isArchived = true)
+        val deletedTarget = Person(id = "p_target_deleted", userId = userId, firstName = "Sami", isDeleted = true)
+        db.personDao().insertPeopleRaw(listOf(activeOwner, archivedTarget, deletedTarget))
+
+        val tx = DebtTransaction(
+            id = "tx_move_guard",
+            userId = userId,
+            personId = activeOwner.id,
+            type = TransactionType.LENT,
+            amount = 1000.0,
+            status = DebtStatus.PARTIALLY_PAID,
+            transactionDate = System.currentTimeMillis()
+        )
+        db.transactionDao().insertTransaction(tx)
+
+        val rep = Repayment(
+            id = "rep_move_guard",
+            userId = userId,
+            transactionId = tx.id,
+            personId = activeOwner.id,
+            amount = 400.0
+        )
+        db.repaymentDao().insertRepayment(rep)
+
+        val moveToArchived = repository.updateTransaction(
+            transaction = tx.copy(personId = archivedTarget.id, amount = 1200.0),
+            personName = archivedTarget.fullName,
+            userId = userId
+        )
+        assertTrue(moveToArchived.isFailure)
+
+        val moveToDeleted = repository.updateTransaction(
+            transaction = tx.copy(personId = deletedTarget.id, amount = 1200.0),
+            personName = deletedTarget.fullName,
+            userId = userId
+        )
+        assertTrue(moveToDeleted.isFailure)
+
+        val storedTx = db.transactionDao().getTransactionByIdDirect(tx.id)!!
+        assertEquals(activeOwner.id, storedTx.personId)
+        assertEquals(1000.0, storedTx.amount, 0.001)
+
+        val storedRep = db.repaymentDao().getRepaymentsListDirect(userId).single { it.id == rep.id }
+        assertEquals(activeOwner.id, storedRep.personId)
+        assertEquals(400.0, storedRep.amount, 0.001)
+    }
+
+    @Test
+    fun archivePerson_cancelsScheduledAlarmsAndRestoreReschedules() = runBlocking {
+        val userId = "user_archive_alarm"
+        val person = Person(id = "p_arch_alarm", userId = userId, firstName = "Amine")
+        val otherPerson = Person(id = "p_keep_alarm", userId = userId, firstName = "Youssef")
+        db.personDao().insertPeople(listOf(person, otherPerson))
+
+        val futureDue = System.currentTimeMillis() + 10L * 24L * 60L * 60L * 1000L
+        val personTx = repository.addTransaction(
+            userId = userId,
+            personId = person.id,
+            personName = person.fullName,
+            type = TransactionType.LENT,
+            amount = 2000.0,
+            transactionDate = System.currentTimeMillis(),
+            dueDate = futureDue,
+            reminderDaysBefore = 1,
+            note = "Archive me"
+        ).getOrThrow()
+
+        val otherTx = repository.addTransaction(
+            userId = userId,
+            personId = otherPerson.id,
+            personName = otherPerson.fullName,
+            type = TransactionType.LENT,
+            amount = 3000.0,
+            transactionDate = System.currentTimeMillis(),
+            dueDate = futureDue,
+            reminderDaysBefore = 1,
+            note = "Keep me"
+        ).getOrThrow()
+
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+        val shadowAlarmManager = org.robolectric.Shadows.shadowOf(alarmManager)
+        assertEquals(2, shadowAlarmManager.scheduledAlarms.size)
+
+        val archiveRes = repository.archivePerson(person.id, userId)
+        assertTrue(archiveRes.isSuccess)
+        assertTrue(db.personDao().getPersonByIdDirect(person.id)!!.isArchived)
+        assertEquals(1, shadowAlarmManager.scheduledAlarms.size)
+        val remainingIntent = org.robolectric.Shadows.shadowOf(shadowAlarmManager.scheduledAlarms.single().operation).savedIntent
+        assertEquals(otherTx.id, remainingIntent.getStringExtra(com.duyuni.app.notifications.DebtReminderReceiver.EXTRA_TX_ID))
+
+        val restoreRes = repository.restorePerson(person.id, userId)
+        assertTrue(restoreRes.isSuccess)
+        assertFalse(db.personDao().getPersonByIdDirect(person.id)!!.isArchived)
+        val rescheduledIds = shadowAlarmManager.scheduledAlarms.map { alarm ->
+            org.robolectric.Shadows.shadowOf(alarm.operation).savedIntent
+                .getStringExtra(com.duyuni.app.notifications.DebtReminderReceiver.EXTRA_TX_ID)
+        }.toSet()
+        assertEquals(setOf(personTx.id, otherTx.id), rescheduledIds)
     }
 }

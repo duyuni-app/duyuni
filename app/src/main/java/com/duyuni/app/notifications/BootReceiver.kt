@@ -43,8 +43,12 @@ class BootReceiver : BroadcastReceiver() {
         DebtReminderReceiver.createNotificationChannel(context)
 
         for (tx in transactions) {
-            val personName = peopleById[tx.personId]?.fullName ?: continue
-            ReminderScheduler.scheduleReminder(context, tx, personName, skipIfPast = false)
+            val person = peopleById[tx.personId]
+            if (person == null || person.isDeleted || person.isArchived) {
+                ReminderScheduler.cancelReminder(context, tx.id)
+                continue
+            }
+            ReminderScheduler.scheduleReminder(context, tx, person.fullName, skipIfPast = false)
         }
     }
 

@@ -93,6 +93,8 @@ fun AddEditTransactionDialog(
     preselectedPersonId: String? = null,
     defaultType: TransactionType = TransactionType.LENT,
     isSaving: Boolean = false,
+    externalError: String? = null,
+    onClearExternalError: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (
         personId: String,
@@ -109,13 +111,6 @@ fun AddEditTransactionDialog(
 ) {
     val context = LocalContext.current
     val strings = LocalStrings.current
-    var isClicked by remember { mutableStateOf(false) }
-
-    LaunchedEffect(isSaving) {
-        if (!isSaving) {
-            isClicked = false
-        }
-    }
 
     var selectedCurrency by rememberSaveable {
         mutableStateOf(transactionToEdit?.currencyCode ?: "DZD")
@@ -134,7 +129,14 @@ fun AddEditTransactionDialog(
     var selectedPersonId by rememberSaveable {
         mutableStateOf(transactionToEdit?.personId ?: preselectedPersonId ?: peopleList.firstOrNull()?.person?.id)
     }
-    val selectedPerson = peopleList.find { it.person.id == selectedPersonId } ?: peopleList.firstOrNull()
+    val selectedPerson = if (selectedPersonId != null) {
+        peopleList.find { it.person.id == selectedPersonId }
+    } else {
+        null
+    }
+    val isArchivedOwner = selectedPerson?.person?.isArchived == true &&
+        (selectedPersonId == transactionToEdit?.personId || selectedPersonId == preselectedPersonId)
+    val isPersonUnresolved = selectedPersonId != null && selectedPerson == null
     var personDropdownExpanded by remember { mutableStateOf(false) }
 
     var contactToConfirm by rememberSaveable { mutableStateOf<Pair<String, String>?>(null) }
@@ -232,7 +234,12 @@ fun AddEditTransactionDialog(
     }
 
     AlertDialog(
-        onDismissRequest = { if (!isSaving && !isClicked) onDismiss() },
+        onDismissRequest = {
+            if (!isSaving) {
+                onClearExternalError()
+                onDismiss()
+            }
+        },
         title = {
             Text(
                 text = if (transactionToEdit == null) strings.recordNewDebtTitle else strings.editDebtTitle,
@@ -248,6 +255,22 @@ fun AddEditTransactionDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (!externalError.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("transaction_dialog_error")
+                    ) {
+                        Text(
+                            text = externalError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
                 // TYPE TOGGLE: LENT vs BORROWED
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -255,7 +278,10 @@ fun AddEditTransactionDialog(
                 ) {
                     // LENT BUTTON
                     OutlinedCard(
-                        onClick = { selectedType = TransactionType.LENT },
+                        onClick = {
+                            selectedType = TransactionType.LENT
+                            onClearExternalError()
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("type_lent_button"),
@@ -299,7 +325,10 @@ fun AddEditTransactionDialog(
 
                     // BORROWED BUTTON
                     OutlinedCard(
-                        onClick = { selectedType = TransactionType.BORROWED },
+                        onClick = {
+                            selectedType = TransactionType.BORROWED
+                            onClearExternalError()
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("type_borrowed_button"),
@@ -348,7 +377,33 @@ fun AddEditTransactionDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (peopleList.isEmpty()) {
+                    if (isPersonUnresolved) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("person_unresolved_error")
+                        ) {
+                            Text(
+                                text = strings.validationOwnerUnavailable,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    } else if (isArchivedOwner && selectedPerson != null) {
+                        DuyuniTextField(
+                            value = selectedPerson.person.fullName,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("${strings.selectPersonLabel} *") },
+                            supportingText = { Text(strings.archivedCustomersTitle) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("person_selector_readonly")
+                        )
+                    } else if (peopleList.isEmpty()) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
                             shape = RoundedCornerShape(8.dp),
@@ -401,6 +456,7 @@ fun AddEditTransactionDialog(
                                         onClick = {
                                             selectedPersonId = pwb.person.id
                                             personDropdownExpanded = false
+                                            onClearExternalError()
                                         }
                                     )
                                 }
@@ -408,15 +464,17 @@ fun AddEditTransactionDialog(
                         }
                     }
 
-                    IconButton(
-                        onClick = { launchContactPicker() },
-                        modifier = Modifier.testTag("import_contact_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Contacts,
-                            contentDescription = strings.importFromContacts,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                    if (!isArchivedOwner) {
+                        IconButton(
+                            onClick = { launchContactPicker() },
+                            modifier = Modifier.testTag("import_contact_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Contacts,
+                                contentDescription = strings.importFromContacts,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
 
@@ -436,7 +494,10 @@ fun AddEditTransactionDialog(
                     ) {
                         FilterChip(
                             selected = selectedCurrency == "DZD",
-                            onClick = { selectedCurrency = "DZD" },
+                            onClick = {
+                                selectedCurrency = "DZD"
+                                onClearExternalError()
+                            },
                             label = { Text(strings.currencyDzd) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -446,7 +507,10 @@ fun AddEditTransactionDialog(
                         )
                         FilterChip(
                             selected = selectedCurrency == "EUR",
-                            onClick = { selectedCurrency = "EUR" },
+                            onClick = {
+                                selectedCurrency = "EUR"
+                                onClearExternalError()
+                            },
                             label = { Text(strings.currencyEur) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -456,7 +520,10 @@ fun AddEditTransactionDialog(
                         )
                         FilterChip(
                             selected = selectedCurrency == "USD",
-                            onClick = { selectedCurrency = "USD" },
+                            onClick = {
+                                selectedCurrency = "USD"
+                                onClearExternalError()
+                            },
                             label = { Text(strings.currencyUsd) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -473,6 +540,7 @@ fun AddEditTransactionDialog(
                     onValueChange = {
                         amountText = AmountInput.filter(amountText, it)
                         amountError = null
+                        onClearExternalError()
                     },
                     label = { Text(amountInputLabel) },
                     placeholder = { Text(strings.amountPlaceholder) },
@@ -603,7 +671,10 @@ fun AddEditTransactionDialog(
                 // NOTE
                 DuyuniTextField(
                     value = noteText,
-                    onValueChange = { noteText = it },
+                    onValueChange = {
+                        noteText = it
+                        onClearExternalError()
+                    },
                     label = { Text(strings.notesOptionalLabel) },
                     placeholder = { Text(strings.notesPlaceholder) },
                     singleLine = false,
@@ -617,10 +688,14 @@ fun AddEditTransactionDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (isSaving || isClicked) return@Button
+                    if (isSaving) return@Button
                     val person = selectedPerson
-                    if (person == null) {
-                        amountError = strings.validationPersonRequired
+                    if (person == null || person.person.id != selectedPersonId) {
+                        amountError = if (isPersonUnresolved) {
+                            strings.validationOwnerUnavailable
+                        } else {
+                            strings.validationPersonRequired
+                        }
                         return@Button
                     }
                     val amountBd = AmountInput.parse(amountText)
@@ -629,7 +704,6 @@ fun AddEditTransactionDialog(
                         return@Button
                     }
 
-                    isClicked = true
                     onSave(
                         person.person.id,
                         person.person.fullName,
@@ -642,7 +716,7 @@ fun AddEditTransactionDialog(
                         selectedCurrency
                     )
                 },
-                enabled = !isSaving && !isClicked,
+                enabled = !isSaving && selectedPerson != null,
                 modifier = Modifier.testTag("save_transaction_button"),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (selectedType == TransactionType.LENT) DebtOwedToYouColor else DebtYouOweColor
@@ -653,8 +727,11 @@ fun AddEditTransactionDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = onDismiss,
-                enabled = !isSaving && !isClicked,
+                onClick = {
+                    onClearExternalError()
+                    onDismiss()
+                },
+                enabled = !isSaving,
                 modifier = Modifier.testTag("cancel_transaction_button")
             ) {
                 Text(strings.cancel)
@@ -671,7 +748,10 @@ fun AddEditTransactionDialog(
         var confirmError by rememberSaveable { mutableStateOf<String?>(null) }
 
         AlertDialog(
-            onDismissRequest = { contactToConfirm = null },
+            onDismissRequest = {
+                onClearExternalError()
+                contactToConfirm = null
+            },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
@@ -695,11 +775,28 @@ fun AddEditTransactionDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (!externalError.isNullOrBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("confirm_contact_error")
+                        ) {
+                            Text(
+                                text = externalError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
                     DuyuniTextField(
                         value = confirmName,
                         onValueChange = {
                             confirmName = it
                             if (it.isNotBlank()) confirmError = null
+                            onClearExternalError()
                         },
                         label = { Text("${strings.firstNameLabel} *") },
                         isError = confirmError != null,
@@ -713,7 +810,10 @@ fun AddEditTransactionDialog(
 
                     DuyuniTextField(
                         value = confirmPhone,
-                        onValueChange = { confirmPhone = it },
+                        onValueChange = {
+                            confirmPhone = it
+                            onClearExternalError()
+                        },
                         label = { Text(strings.phoneNumberLabel) },
                         leadingIcon = {
                             Icon(Icons.Default.Phone, contentDescription = null, tint = MaterialTheme.colorScheme.outline)
@@ -766,7 +866,10 @@ fun AddEditTransactionDialog(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { contactToConfirm = null },
+                    onClick = {
+                        onClearExternalError()
+                        contactToConfirm = null
+                    },
                     modifier = Modifier.testTag("cancel_imported_contact_button")
                 ) {
                     Text(strings.cancel)

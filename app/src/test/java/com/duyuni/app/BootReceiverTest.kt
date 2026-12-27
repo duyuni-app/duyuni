@@ -151,6 +151,77 @@ class BootReceiverTest {
     }
 
     @Test
+    fun reschedulePendingReminders_skipsAndCancelsAlarmsForArchivedDeletedOrMissingPeople() = runBlocking {
+        val userId = "user_boot_archive"
+        val now = System.currentTimeMillis()
+        val activePerson = Person(id = "p_boot_active", userId = userId, firstName = "Karim")
+        val archivedPerson = Person(id = "p_boot_archived", userId = userId, firstName = "Farid", isArchived = true)
+        val deletedPerson = Person(id = "p_boot_deleted", userId = userId, firstName = "Sami", isDeleted = true)
+        db.personDao().insertPeopleRaw(listOf(activePerson, archivedPerson, deletedPerson))
+
+        val activeTx = DebtTransaction(
+            id = "tx_boot_active_keep",
+            userId = userId,
+            personId = activePerson.id,
+            type = TransactionType.LENT,
+            amount = 1000.0,
+            dueDate = now + TimeUnit.DAYS.toMillis(5),
+            reminderDaysBefore = 1,
+            status = DebtStatus.ACTIVE,
+            isDeleted = false
+        )
+        val archivedTx = DebtTransaction(
+            id = "tx_boot_archived_cancel",
+            userId = userId,
+            personId = archivedPerson.id,
+            type = TransactionType.LENT,
+            amount = 2000.0,
+            dueDate = now + TimeUnit.DAYS.toMillis(5),
+            reminderDaysBefore = 1,
+            status = DebtStatus.ACTIVE,
+            isDeleted = false
+        )
+        val deletedOwnerTx = DebtTransaction(
+            id = "tx_boot_deleted_owner_cancel",
+            userId = userId,
+            personId = deletedPerson.id,
+            type = TransactionType.LENT,
+            amount = 3000.0,
+            dueDate = now + TimeUnit.DAYS.toMillis(5),
+            reminderDaysBefore = 1,
+            status = DebtStatus.ACTIVE,
+            isDeleted = false
+        )
+        val missingOwnerTx = DebtTransaction(
+            id = "tx_boot_missing_owner_cancel",
+            userId = userId,
+            personId = "p_nonexistent",
+            type = TransactionType.LENT,
+            amount = 4000.0,
+            dueDate = now + TimeUnit.DAYS.toMillis(5),
+            reminderDaysBefore = 1,
+            status = DebtStatus.ACTIVE,
+            isDeleted = false
+        )
+        db.transactionDao().insertTransactions(listOf(activeTx, archivedTx, deletedOwnerTx, missingOwnerTx))
+
+        // Pre-schedule alarms for archived, deleted, and missing owners to verify boot cancels them
+        ReminderScheduler.scheduleReminder(context, archivedTx, archivedPerson.fullName)
+        ReminderScheduler.scheduleReminder(context, deletedOwnerTx, deletedPerson.fullName)
+        ReminderScheduler.scheduleReminder(context, missingOwnerTx, "Missing")
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val shadowAlarmManager = shadowOf(alarmManager)
+        assertEquals(3, shadowAlarmManager.scheduledAlarms.size)
+
+        receiver.reschedulePendingReminders(context = context, db = db, userId = userId)
+
+        assertEquals(1, shadowAlarmManager.scheduledAlarms.size)
+        val remainingTxId = shadowOf(shadowAlarmManager.scheduledAlarms.single().operation).savedIntent
+            .getStringExtra(DebtReminderReceiver.EXTRA_TX_ID)
+        assertEquals(activeTx.id, remainingTxId)
+    }
+
+    @Test
     fun reminderScheduler_skipIfPastSkipsOldReminderWhileDefaultSchedulesImmediately() {
         val now = System.currentTimeMillis()
         val pastTx = DebtTransaction(
@@ -346,6 +417,49 @@ class BootReceiverTest {
             )
         )
         assertEquals(initialCount, shadowOf(notificationManager).allNotifications.size)
+    }
+
+    @Test
+    fun debtReminderReceiver_postsNoNotificationAndCancelsAlarmForArchivedPerson() = runBlocking {
+        val ownerId = "uid_archived_owner"
+        val archivedPerson = Person(
+            id = "p_archived_notif",
+            userId = ownerId,
+            firstName = "Farid",
+            isArchived = true
+        )
+        val tx = DebtTransaction(
+            id = "tx_archived_notif",
+            userId = ownerId,
+            personId = archivedPerson.id,
+            type = TransactionType.LENT,
+            amount = 2500.0,
+            dueDate = System.currentTimeMillis() + TimeUnit.DAYS.toMillis(5),
+            reminderDaysBefore = 1,
+            status = DebtStatus.ACTIVE,
+            isDeleted = false
+        )
+        db.personDao().insertPerson(archivedPerson)
+        db.transactionDao().insertTransaction(tx)
+
+        ReminderScheduler.scheduleReminder(context, tx, archivedPerson.fullName)
+        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        assertEquals(1, shadowOf(alarmManager).scheduledAlarms.size)
+
+        val notificationManager =
+            context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val initialCount = shadowOf(notificationManager).allNotifications.size
+
+        val posted = DebtReminderReceiver().handleReminderIntent(
+            context = context,
+            intent = Intent().putExtra(DebtReminderReceiver.EXTRA_TX_ID, tx.id),
+            db = db,
+            activeUserId = ownerId
+        )
+
+        assertEquals(false, posted)
+        assertEquals(initialCount, shadowOf(notificationManager).allNotifications.size)
+        assertEquals(0, shadowOf(alarmManager).scheduledAlarms.size)
     }
 
     @Test

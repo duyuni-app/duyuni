@@ -144,6 +144,7 @@ fun SettingsDialog(
     var showPinSetup by rememberSaveable { mutableStateOf(false) }
     var showVerifyForDisable by rememberSaveable { mutableStateOf(false) }
     var showVerifyForChange by rememberSaveable { mutableStateOf(false) }
+    var showSignOutConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var editedName by rememberSaveable(session.displayName) { mutableStateOf(session.displayName ?: "") }
 
     AlertDialog(
@@ -541,7 +542,7 @@ fun SettingsDialog(
                             Spacer(modifier = Modifier.height(8.dp))
 
                             OutlinedButton(
-                                onClick = onSignOut,
+                                onClick = { showSignOutConfirmDialog = true },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("settings_sign_out_button")
@@ -1031,6 +1032,46 @@ fun SettingsDialog(
             onVerified = {
                 showVerifyForChange = false
                 showPinSetup = true
+            }
+        )
+    }
+
+    if (showSignOutConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirmDialog = false },
+            modifier = Modifier.testTag("sign_out_confirm_dialog"),
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Text(
+                    text = strings.signOutConfirmTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = strings.signOutConfirmMessage,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutConfirmDialog = false
+                        onSignOut()
+                    },
+                    modifier = Modifier.testTag("sign_out_confirm_button")
+                ) {
+                    Text(strings.signOut)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSignOutConfirmDialog = false },
+                    modifier = Modifier.testTag("sign_out_cancel_button")
+                ) {
+                    Text(strings.cancel)
+                }
             }
         )
     }

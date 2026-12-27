@@ -226,7 +226,7 @@ class DebtRepository(
         val trimmedFirst = firstName.trim()
         val trimmedLast = lastName.trim()
         if (trimmedFirst.isBlank()) {
-            return Result.failure(IllegalArgumentException("First name cannot be empty."))
+            return Result.failure(DebtException(DebtError.FirstNameEmpty))
         }
 
         val normalizedPhone = Formatters.normalizePhoneNumber(phoneNumber)
@@ -238,9 +238,7 @@ class DebtRepository(
                 Formatters.normalizePhoneNumber(it.phoneNumber) == normalizedPhone
             }
             if (duplicate) {
-                return Result.failure(
-                    IllegalArgumentException("A person with this phone number already exists in your contacts.")
-                )
+                return Result.failure(DebtException(DebtError.DuplicatePhoneNumber))
             }
         }
 
@@ -263,15 +261,13 @@ class DebtRepository(
 
     suspend fun updatePerson(person: Person, userId: String): Result<Unit> = writeMutex.withLock {
         if (person.firstName.isBlank()) {
-            return@withLock Result.failure(IllegalArgumentException("First name cannot be empty."))
+            return@withLock Result.failure(DebtException(DebtError.FirstNameEmpty))
         }
         val normalizedPhone = Formatters.normalizePhoneNumber(person.phoneNumber)
         val result = appDb.withTransaction {
             val existing = personDao.getPersonByIdDirect(person.id)
             if (existing == null || existing.isDeleted || existing.userId != userId) {
-                return@withTransaction Result.failure<Unit>(
-                    IllegalStateException("Record no longer exists.")
-                )
+                return@withTransaction Result.failure<Unit>(DebtException(DebtError.RecordNotFound))
             }
             val updated = existing.copy(
                 firstName = person.firstName.trim(),
@@ -345,6 +341,10 @@ class DebtRepository(
 
     suspend fun archivePerson(personId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
+            val personTxs = txDao.getTransactionsListDirect(userId).filter { it.personId == personId }
+            for (tx in personTxs) {
+                ReminderScheduler.cancelReminder(context, tx.id)
+            }
             personDao.archivePerson(personId, TrustedClock.now(context))
             triggerSync(userId)
             Result.success(Unit)
@@ -359,6 +359,19 @@ class DebtRepository(
     suspend fun restorePerson(personId: String, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             personDao.restorePerson(personId, TrustedClock.now(context))
+            val person = personDao.getPersonByIdDirect(personId)
+            if (person != null && !person.isDeleted && !person.isArchived && person.userId == userId) {
+                val eligibleTxs = txDao.getTransactionsListDirect(userId).filter {
+                    it.personId == personId &&
+                        !it.isDeleted &&
+                        it.status != DebtStatus.PAID &&
+                        it.dueDate != null &&
+                        it.reminderDaysBefore != null
+                }
+                for (tx in eligibleTxs) {
+                    ReminderScheduler.scheduleReminder(context, tx, person.fullName, skipIfPast = true)
+                }
+            }
             triggerSync(userId)
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -372,6 +385,11 @@ class DebtRepository(
     suspend fun archivePeople(personIds: List<String>, userId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             if (personIds.isEmpty()) return@withContext Result.success(Unit)
+            val idSet = personIds.toSet()
+            val targetTxs = txDao.getTransactionsListDirect(userId).filter { it.personId in idSet }
+            for (tx in targetTxs) {
+                ReminderScheduler.cancelReminder(context, tx.id)
+            }
             personDao.archivePeople(personIds, TrustedClock.now(context))
             triggerSync(userId)
             Result.success(Unit)
@@ -387,6 +405,24 @@ class DebtRepository(
         try {
             if (personIds.isEmpty()) return@withContext Result.success(Unit)
             personDao.restorePeople(personIds, TrustedClock.now(context))
+            val idSet = personIds.toSet()
+            val restoredPeopleById = personDao.getPeopleByIdsIncludingDeletedDirect(userId, personIds)
+                .filter { !it.isDeleted && !it.isArchived }
+                .associateBy { it.id }
+            if (restoredPeopleById.isNotEmpty()) {
+                val eligibleTxs = txDao.getTransactionsListDirect(userId).filter {
+                    it.personId in idSet &&
+                        it.personId in restoredPeopleById &&
+                        !it.isDeleted &&
+                        it.status != DebtStatus.PAID &&
+                        it.dueDate != null &&
+                        it.reminderDaysBefore != null
+                }
+                for (tx in eligibleTxs) {
+                    val person = restoredPeopleById[tx.personId] ?: continue
+                    ReminderScheduler.scheduleReminder(context, tx, person.fullName, skipIfPast = true)
+                }
+            }
             triggerSync(userId)
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -410,10 +446,10 @@ class DebtRepository(
         currencyCode: String = "DZD"
     ): Result<DebtTransaction> = writeMutex.withLock {
         if (amount <= 0) {
-            return@withLock Result.failure(IllegalArgumentException("Amount must be greater than zero."))
+            return@withLock Result.failure(DebtException(DebtError.AmountMustBePositive))
         }
         if (personId.isBlank()) {
-            return@withLock Result.failure(IllegalArgumentException("Please select a person."))
+            return@withLock Result.failure(DebtException(DebtError.PersonRequired))
         }
 
         val now = TrustedClock.now(context)
@@ -450,15 +486,13 @@ class DebtRepository(
         userId: String
     ): Result<Unit> = writeMutex.withLock {
         if (transaction.amount <= 0) {
-            return@withLock Result.failure(IllegalArgumentException("Amount must be greater than zero."))
+            return@withLock Result.failure(DebtException(DebtError.AmountMustBePositive))
         }
 
         val txResult = appDb.withTransaction {
             val existingTx = txDao.getTransactionByIdDirect(transaction.id)
             if (existingTx == null || existingTx.isDeleted || existingTx.userId != userId) {
-                return@withTransaction Result.failure<DebtTransaction>(
-                    IllegalStateException("Record no longer exists.")
-                )
+                return@withTransaction Result.failure<DebtTransaction>(DebtException(DebtError.RecordNotFound))
             }
             val existingRepayments = repaymentDao.getRepaymentsListDirect(userId)
                 .filter { it.transactionId == transaction.id }
@@ -466,7 +500,7 @@ class DebtRepository(
 
             if (transaction.amount + MONEY_EPSILON < alreadyRepaid) {
                 return@withTransaction Result.failure<DebtTransaction>(
-                    IllegalArgumentException("Amount cannot be less than already repaid amount.")
+                    DebtException(DebtError.AmountBelowAlreadyRepaid)
                 )
             }
 
@@ -479,6 +513,14 @@ class DebtRepository(
 
             val now = TrustedClock.now(context)
             val personChanged = existingTx.personId != transaction.personId
+            if (personChanged) {
+                val targetPerson = personDao.getPersonByIdDirect(transaction.personId)
+                if (targetPerson == null || targetPerson.isDeleted || targetPerson.isArchived || targetPerson.userId != userId) {
+                    return@withTransaction Result.failure<DebtTransaction>(
+                        DebtException(DebtError.CannotMoveToArchivedOrDeletedPerson)
+                    )
+                }
+            }
             val hasMismatchedRepaymentPerson = existingRepayments.any { it.personId != transaction.personId }
             if (personChanged || hasMismatchedRepaymentPerson) {
                 repaymentDao.updatePersonForTransactionRepayments(
@@ -510,7 +552,9 @@ class DebtRepository(
             return@withLock Result.failure(error)
         }
 
-        if (updated.status != DebtStatus.PAID && updated.dueDate != null && updated.reminderDaysBefore != null) {
+        val owner = personDao.getPersonByIdDirect(updated.personId)
+        val ownerEligibleForReminder = owner == null || (!owner.isDeleted && !owner.isArchived)
+        if (ownerEligibleForReminder && updated.status != DebtStatus.PAID && updated.dueDate != null && updated.reminderDaysBefore != null) {
             ReminderScheduler.scheduleReminder(context, updated, personName)
         } else {
             ReminderScheduler.cancelReminder(context, updated.id)
@@ -529,7 +573,7 @@ class DebtRepository(
                 txDao.markTransactionDeleted(transactionId, now)
             }
             if (updatedRows <= 0) {
-                return@withContext Result.failure(IllegalStateException("Transaction not found or could not be deleted from database"))
+                return@withContext Result.failure(DebtException(DebtError.TransactionDeleteFailed))
             }
             triggerSync(userId)
             Result.success(Unit)
@@ -550,14 +594,14 @@ class DebtRepository(
         note: String
     ): Result<Repayment> = writeMutex.withLock {
         if (amount <= 0) {
-            return@withLock Result.failure(IllegalArgumentException("Repayment amount must be greater than zero."))
+            return@withLock Result.failure(DebtException(DebtError.RepaymentAmountMustBePositive))
         }
 
         val txResult = appDb.withTransaction {
             val txList = txDao.getTransactionsListDirect(userId)
             val tx = txList.find { it.id == transactionId }
                 ?: return@withTransaction Result.failure<Pair<Repayment, Boolean>>(
-                    IllegalArgumentException("Transaction not found.")
+                    DebtException(DebtError.TransactionNotFound)
                 )
 
             val existingRepayments = repaymentDao.getRepaymentsListDirect(userId)
@@ -567,7 +611,7 @@ class DebtRepository(
 
             if (remaining <= MONEY_EPSILON || amount > (remaining + MONEY_EPSILON)) {
                 return@withTransaction Result.failure<Pair<Repayment, Boolean>>(
-                    IllegalArgumentException("Repayment amount cannot exceed remaining balance of ${Formatters.formatCurrency(remaining, tx.currencyCode)}.")
+                    DebtException(DebtError.RepaymentExceedsRemaining(remaining, tx.currencyCode))
                 )
             }
 

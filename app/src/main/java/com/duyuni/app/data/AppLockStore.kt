@@ -40,6 +40,7 @@ class AppLockStore(
         private const val KEY_LOCKOUT_UNTIL_ELAPSED = "lockout_until_elapsed"
         private const val KEY_LOCKOUT_BOOT_COUNT = "lockout_boot_count"
         private const val KEY_IS_LOCKED = "is_locked"
+        private const val KEY_OWNER_UID = "app_lock_owner_uid"
 
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val KEYSTORE_ALIAS = "duyuni_app_lock_hmac_key"
@@ -152,10 +153,23 @@ class AppLockStore(
         }
     }
 
+    // --- Owner binding ---
+    fun getOwnerUid(): String? = prefs.getString(KEY_OWNER_UID, null)?.takeIf { it.isNotBlank() }
+
+    fun setOwnerUid(uid: String?) {
+        val editor = prefs.edit()
+        if (uid.isNullOrBlank()) {
+            editor.remove(KEY_OWNER_UID)
+        } else {
+            editor.putString(KEY_OWNER_UID, uid)
+        }
+        editor.commit()
+    }
+
     // --- Enable/disable ---
     fun isEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, false)
 
-    suspend fun setPin(pin: String) {
+    suspend fun setPin(pin: String, ownerUid: String? = null) {
         require(pin.length == 4 && pin.all { it.isDigit() }) { "PIN must be 4 digits" }
         val (saltHex, hash) = withContext(Dispatchers.Default) {
             val saltBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -164,7 +178,7 @@ class AppLockStore(
             generatedSaltHex to computedHash
         }
         withContext(Dispatchers.IO) {
-            prefs.edit()
+            val editor = prefs.edit()
                 .putString(KEY_PIN_SALT, saltHex)
                 .putString(KEY_PIN_HASH, hash)
                 .putBoolean(KEY_ENABLED, true)
@@ -175,7 +189,10 @@ class AppLockStore(
                 .remove(KEY_LOCKOUT_BOOT_COUNT)
                 .remove(KEY_LAST_BG_TIMESTAMP)
                 .remove(KEY_LAST_BG_BOOT_COUNT)
-                .commit()
+            if (!ownerUid.isNullOrBlank()) {
+                editor.putString(KEY_OWNER_UID, ownerUid)
+            }
+            editor.commit()
         }
     }
 
@@ -191,6 +208,7 @@ class AppLockStore(
             .remove(KEY_LOCKOUT_BOOT_COUNT)
             .remove(KEY_LAST_BG_TIMESTAMP)
             .remove(KEY_LAST_BG_BOOT_COUNT)
+            .remove(KEY_OWNER_UID)
             .apply()
     }
 
@@ -271,7 +289,7 @@ class AppLockStore(
             editor.putLong(KEY_LOCKOUT_UNTIL_ELAPSED, elapsedClock() + LOCKOUT_DURATION_MS)
             editor.putInt(KEY_LOCKOUT_BOOT_COUNT, getCurrentBootCount())
         }
-        editor.commit()
+        editor.apply()
         return attempts
     }
 
@@ -281,7 +299,7 @@ class AppLockStore(
             .remove(KEY_LOCKOUT_UNTIL)
             .remove(KEY_LOCKOUT_UNTIL_ELAPSED)
             .remove(KEY_LOCKOUT_BOOT_COUNT)
-            .commit()
+            .apply()
     }
 
     // --- Lock state ---

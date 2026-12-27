@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.duyuni.app.data.AppLockManager
@@ -35,13 +36,16 @@ class AppLockRecoveryAndSetPinTest {
     @Test
     fun appLockSetPinDialogSuccessFlow() {
         var setPinResult: String? = null
-        var dismissed = false
+        var callCount = 0
 
         composeTestRule.setContent {
             DainTheme {
                 AppLockSetPinDialog(
-                    onDismiss = { dismissed = true },
-                    onPinSet = { setPinResult = it }
+                    onDismiss = { },
+                    onPinSet = {
+                        setPinResult = it
+                        callCount++
+                    }
                 )
             }
         }
@@ -51,24 +55,66 @@ class AppLockRecoveryAndSetPinTest {
         // 1. Verify dialog rendered
         composeTestRule.onNodeWithTag("app_lock_set_pin_dialog").assertIsDisplayed()
 
-        // 2. Enter 4 digits in step 1: "1234"
-        composeTestRule.onNodeWithTag("set_pin_digit_1").performClick()
-        composeTestRule.onNodeWithTag("set_pin_digit_2").performClick()
-        composeTestRule.onNodeWithTag("set_pin_digit_3").performClick()
-        composeTestRule.onNodeWithTag("set_pin_digit_4").performClick()
+        fun tapDigit(d: String) {
+            composeTestRule.onNodeWithTag("set_pin_digit_$d").performScrollTo().performClick()
+        }
 
+        // 2. Enter non-trivial 4 digits in step 1: "2580"
+        tapDigit("2"); tapDigit("5"); tapDigit("8"); tapDigit("0")
         composeTestRule.waitForIdle()
 
-        // 3. Enter matching 4 digits in step 2: "1234"
-        composeTestRule.onNodeWithTag("set_pin_digit_1").performClick()
-        composeTestRule.onNodeWithTag("set_pin_digit_2").performClick()
-        composeTestRule.onNodeWithTag("set_pin_digit_3").performClick()
-        composeTestRule.onNodeWithTag("set_pin_digit_4").performClick()
-
+        // 3. Enter matching 4 digits in step 2: "2580"
+        tapDigit("2"); tapDigit("5"); tapDigit("8"); tapDigit("0")
         composeTestRule.waitForIdle()
 
-        // 4. Verify onPinSet was called with "1234"
-        assertEquals("1234", setPinResult)
+        // 4. Extra digit taps after submission must be ignored (double-submit guard)
+        composeTestRule.onNodeWithTag("set_pin_digit_2").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("set_pin_cancel_button").assertIsNotEnabled()
+        assertEquals("2580", setPinResult)
+        assertEquals(1, callCount)
+    }
+
+    @Test
+    fun appLockSetPinDialogRejectsTrivialPins() {
+        var setPinResult: String? = null
+
+        composeTestRule.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.duyuni.app.util.LocalStrings provides com.duyuni.app.util.AppStringsProvider.English
+            ) {
+                DainTheme {
+                    AppLockSetPinDialog(
+                        onDismiss = { },
+                        onPinSet = { setPinResult = it }
+                    )
+                }
+            }
+        }
+
+        fun tapDigit(d: String) {
+            composeTestRule.onNodeWithTag("set_pin_digit_$d").performScrollTo().performClick()
+        }
+
+        // Trivial repeated PIN: "0000"
+        repeat(4) { tapDigit("0") }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("set_pin_error").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText(com.duyuni.app.util.AppStringsProvider.English.appLockPinTooSimple)
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText(com.duyuni.app.util.AppStringsProvider.English.appLockSetPinTitle)
+            .assertIsDisplayed()
+
+        // Trivial sequential PIN: "1234"
+        listOf("1", "2", "3", "4").forEach { tapDigit(it) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("set_pin_error").performScrollTo().assertIsDisplayed()
+        assertEquals(null, setPinResult)
+
+        // Pure helper coverage for descending and valid PINs
+        assertTrue(com.duyuni.app.ui.dialogs.isTrivialPin("0000"))
+        assertTrue(com.duyuni.app.ui.dialogs.isTrivialPin("1234"))
+        assertTrue(com.duyuni.app.ui.dialogs.isTrivialPin("4321"))
+        assertFalse(com.duyuni.app.ui.dialogs.isTrivialPin("2580"))
     }
 
     @Test
@@ -86,24 +132,20 @@ class AppLockRecoveryAndSetPinTest {
 
         composeTestRule.waitForIdle()
 
-        // Step 1: "1234"
-        composeTestRule.onNodeWithTag("set_pin_digit_1").performClick()
-        composeTestRule.onNodeWithTag("set_pin_digit_2").performClick()
-        composeTestRule.onNodeWithTag("set_pin_digit_3").performClick()
-        composeTestRule.onNodeWithTag("set_pin_digit_4").performClick()
+        fun tapDigit(d: String) {
+            composeTestRule.onNodeWithTag("set_pin_digit_$d").performScrollTo().performClick()
+        }
 
+        // Step 1: "2580"
+        tapDigit("2"); tapDigit("5"); tapDigit("8"); tapDigit("0")
         composeTestRule.waitForIdle()
 
-        // Step 2 mismatch: "1235"
-        composeTestRule.onNodeWithTag("set_pin_digit_1").performClick()
-        composeTestRule.onNodeWithTag("set_pin_digit_2").performClick()
-        composeTestRule.onNodeWithTag("set_pin_digit_3").performClick()
-        composeTestRule.onNodeWithTag("set_pin_digit_5").performClick()
-
+        // Step 2 mismatch: "2589"
+        tapDigit("2"); tapDigit("5"); tapDigit("8"); tapDigit("9")
         composeTestRule.waitForIdle()
 
         // Verify error is displayed
-        composeTestRule.onNodeWithTag("set_pin_error").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("set_pin_error").performScrollTo().assertIsDisplayed()
         assertEquals(null, setPinResult)
     }
 

@@ -173,7 +173,7 @@ fun ManagePasswordDialog(
                             IconButton(onClick = { currentPasswordVisible = !currentPasswordVisible }) {
                                 Icon(
                                     imageVector = if (currentPasswordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                    contentDescription = null
+                                    contentDescription = if (currentPasswordVisible) strings.hidePassword else strings.showPassword
                                 )
                             }
                         },
@@ -208,7 +208,7 @@ fun ManagePasswordDialog(
                         IconButton(onClick = { newPasswordVisible = !newPasswordVisible }) {
                             Icon(
                                 imageVector = if (newPasswordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                contentDescription = null
+                                contentDescription = if (newPasswordVisible) strings.hidePassword else strings.showPassword
                             )
                         }
                     },
@@ -242,7 +242,7 @@ fun ManagePasswordDialog(
                         IconButton(onClick = { confirmPasswordVisible = !confirmPasswordVisible }) {
                             Icon(
                                 imageVector = if (confirmPasswordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                contentDescription = null
+                                contentDescription = if (confirmPasswordVisible) strings.hidePassword else strings.showPassword
                             )
                         }
                     },

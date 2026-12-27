@@ -1,6 +1,5 @@
 package com.duyuni.app.ui.dialogs
 
-import android.app.DatePickerDialog
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -21,16 +20,19 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Payment
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import com.duyuni.app.data.DebtRepository
-import com.duyuni.app.ui.components.DuyuniTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import com.duyuni.app.data.DebtRepository
+import com.duyuni.app.ui.components.DuyuniTextField
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,27 +57,21 @@ import com.duyuni.app.util.Formatters
 import com.duyuni.app.util.LocalStrings
 import java.math.BigDecimal
 import java.math.RoundingMode
-import java.util.Calendar
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RecordPaymentDialog(
     transactionWithRepayments: TransactionWithRepayments,
     currencyCode: String,
     isSaving: Boolean = false,
     isOverpaid: Boolean = transactionWithRepayments.isOverpaid,
+    externalError: String? = null,
+    onClearExternalError: () -> Unit = {},
     onDismiss: () -> Unit,
     onConfirmPayment: (amount: Double, date: Long, note: String) -> Unit
 ) {
-    val context = LocalContext.current
     val strings = LocalStrings.current
     val isBalancesHidden by AppPrivacyManager.isBalancesHidden.collectAsStateWithLifecycle()
-    var isClicked by remember { mutableStateOf(false) }
-
-    LaunchedEffect(isSaving) {
-        if (!isSaving) {
-            isClicked = false
-        }
-    }
     val tx = transactionWithRepayments.transaction
     val effectiveIsOverpaid = isOverpaid || transactionWithRepayments.isOverpaid
     val remaining = maxOf(0.0, transactionWithRepayments.remainingAmount)
@@ -92,26 +88,15 @@ fun RecordPaymentDialog(
     var amountErrorKey by rememberSaveable { mutableStateOf<DialogMessageKey?>(null) }
     val amountError = amountErrorKey?.resolve(strings)
 
-    fun showDatePicker() {
-        val cal = Calendar.getInstance().apply { timeInMillis = paymentDateMillis }
-        DatePickerDialog(
-            context,
-            { _, year, month, dayOfMonth ->
-                val chosen = Calendar.getInstance().apply {
-                    set(Calendar.YEAR, year)
-                    set(Calendar.MONTH, month)
-                    set(Calendar.DAY_OF_MONTH, dayOfMonth)
-                }
-                paymentDateMillis = chosen.timeInMillis
-            },
-            cal.get(Calendar.YEAR),
-            cal.get(Calendar.MONTH),
-            cal.get(Calendar.DAY_OF_MONTH)
-        ).show()
-    }
+    var showDatePickerDialog by rememberSaveable { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = { if (!isSaving && !isClicked) onDismiss() },
+        onDismissRequest = {
+            if (!isSaving) {
+                onClearExternalError()
+                onDismiss()
+            }
+        },
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -134,6 +119,22 @@ fun RecordPaymentDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (!externalError.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("repayment_dialog_error")
+                    ) {
+                        Text(
+                            text = externalError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
                 // Info Summary Box
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -142,10 +143,7 @@ fun RecordPaymentDialog(
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
                         Text(
-                            text = if (tx.type == TransactionType.LENT)
-                                "${strings.repaymentsHistory}: ${transactionWithRepayments.personName}"
-                            else
-                                "${strings.recordPayment}: ${transactionWithRepayments.personName}",
+                            text = "${strings.recordPayment}: ${transactionWithRepayments.personName}",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -248,6 +246,7 @@ fun RecordPaymentDialog(
                             onClick = {
                                 amountText = formattedFullRemaining
                                 amountErrorKey = null
+                                onClearExternalError()
                             },
                             label = { Text(strings.fullPaymentSettledBadge) },
                             leadingIcon = {
@@ -268,6 +267,7 @@ fun RecordPaymentDialog(
                             onClick = {
                                 amountText = halfRounded
                                 amountErrorKey = null
+                                onClearExternalError()
                             },
                             label = { Text(strings.partialPaymentBadge) },
                             modifier = Modifier.testTag("quick_half_payoff")
@@ -281,6 +281,7 @@ fun RecordPaymentDialog(
                     onValueChange = {
                         amountText = AmountInput.filter(amountText, it)
                         amountErrorKey = null
+                        onClearExternalError()
                     },
                     label = { Text(paymentInputLabel) },
                     isError = amountError != null,
@@ -302,19 +303,22 @@ fun RecordPaymentDialog(
                         Icon(
                             Icons.Default.CalendarToday,
                             contentDescription = null,
-                            modifier = Modifier.clickable { showDatePicker() }
+                            modifier = Modifier.clickable { showDatePickerDialog = true }
                         )
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { showDatePicker() }
+                        .clickable { showDatePickerDialog = true }
                         .testTag("repayment_date_picker")
                 )
 
                 // Note
                 DuyuniTextField(
                     value = noteText,
-                    onValueChange = { noteText = it },
+                    onValueChange = {
+                        noteText = it
+                        onClearExternalError()
+                    },
                     label = { Text(strings.paymentNoteLabel) },
                     placeholder = { Text(strings.notesPlaceholder) },
                     singleLine = false,
@@ -328,7 +332,7 @@ fun RecordPaymentDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (isSaving || isClicked || effectiveIsOverpaid || remaining <= DebtRepository.MONEY_EPSILON) return@Button
+                    if (isSaving || effectiveIsOverpaid || remaining <= DebtRepository.MONEY_EPSILON) return@Button
                     val amountBd = AmountInput.parse(amountText)
                     if (amountBd == null || amountBd <= BigDecimal.ZERO) {
                         amountErrorKey = DialogMessageKey.PAYMENT_AMOUNT_INVALID
@@ -344,10 +348,9 @@ fun RecordPaymentDialog(
                         return@Button
                     }
 
-                    isClicked = true
                     onConfirmPayment(amountBd.toDouble(), paymentDateMillis, noteText.trim())
                 },
-                enabled = !isSaving && !isClicked && !effectiveIsOverpaid && remaining > DebtRepository.MONEY_EPSILON,
+                enabled = !isSaving && !effectiveIsOverpaid && remaining > DebtRepository.MONEY_EPSILON,
                 modifier = Modifier.testTag("confirm_repayment_button")
             ) {
                 Text(strings.confirmPayment)
@@ -355,12 +358,46 @@ fun RecordPaymentDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = onDismiss,
-                enabled = !isSaving && !isClicked,
+                onClick = {
+                    onClearExternalError()
+                    onDismiss()
+                },
+                enabled = !isSaving,
                 modifier = Modifier.testTag("cancel_repayment_button")
             ) {
                 Text(strings.cancel)
             }
         }
     )
+
+    if (showDatePickerDialog) {
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = paymentDateMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePickerDialog = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let {
+                            paymentDateMillis = it
+                            onClearExternalError()
+                        }
+                        showDatePickerDialog = false
+                    },
+                    modifier = Modifier.testTag("repayment_date_confirm_button")
+                ) {
+                    Text(strings.save)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDatePickerDialog = false },
+                    modifier = Modifier.testTag("repayment_date_cancel_button")
+                ) {
+                    Text(strings.cancel)
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
 }

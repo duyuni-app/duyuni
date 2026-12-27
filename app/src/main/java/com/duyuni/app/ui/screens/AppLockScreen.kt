@@ -38,12 +38,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.duyuni.app.data.AppLockStore
 import com.duyuni.app.ui.components.AppBackground
 import com.duyuni.app.util.LocalStrings
+import java.util.Locale
 
 @Composable
 fun AppLockScreen(
@@ -127,9 +132,13 @@ fun AppLockScreen(
 
             // 4. PIN Indicator Row
             Spacer(modifier = Modifier.height(28.dp))
+            val pinStateDescription = String.format(Locale.US, strings.appLockPinDigitsEntered, enteredPin.length, 4)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .semantics { stateDescription = pinStateDescription }
+                    .testTag("app_lock_pin_dots")
             ) {
                 for (i in 0 until 4) {
                     val isFilled = i < enteredPin.length
@@ -149,7 +158,7 @@ fun AppLockScreen(
             Spacer(modifier = Modifier.height(16.dp))
             if (isLockedOut) {
                 Text(
-                    text = String.format(strings.appLockLockedOut, minutesRemaining),
+                    text = String.format(Locale.US, strings.appLockLockedOut, minutesRemaining),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     textAlign = TextAlign.Center,
@@ -157,7 +166,7 @@ fun AppLockScreen(
                 )
             } else if (remainingAttempts < AppLockStore.MAX_FAILED_ATTEMPTS) {
                 Text(
-                    text = String.format(strings.appLockWrongPin, remainingAttempts),
+                    text = String.format(Locale.US, strings.appLockWrongPin, remainingAttempts),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     textAlign = TextAlign.Center
@@ -231,6 +240,7 @@ fun AppLockScreen(
                         modifier = Modifier
                             .size(width = 72.dp, height = 64.dp)
                             .clip(RoundedCornerShape(16.dp))
+                            .semantics { role = Role.Button }
                             .clickable(enabled = !isLockedOut && enteredPin.isNotEmpty()) {
                                 if (enteredPin.isNotEmpty()) {
                                     enteredPin = enteredPin.dropLast(1)
@@ -284,7 +294,7 @@ fun AppLockScreen(
                 },
                 text = {
                     Text(
-                        text = strings.appLockResetViaAccount,
+                        text = strings.appLockResetDialogBody,
                         style = MaterialTheme.typography.bodyMedium
                     )
                 },
@@ -296,7 +306,7 @@ fun AppLockScreen(
                         },
                         modifier = Modifier.testTag("app_lock_confirm_reset_button")
                     ) {
-                        Text(strings.appLockResetViaAccount)
+                        Text(strings.appLockResetConfirmButton)
                     }
                 },
                 dismissButton = {
@@ -323,6 +333,7 @@ private fun KeypadButton(
         modifier = Modifier
             .size(width = 72.dp, height = 64.dp)
             .clip(RoundedCornerShape(16.dp))
+            .semantics { role = Role.Button }
             .clickable(enabled = enabled, onClick = onClick)
             .testTag(testTag),
         shape = RoundedCornerShape(16.dp),

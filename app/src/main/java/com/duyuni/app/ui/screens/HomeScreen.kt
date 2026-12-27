@@ -99,8 +99,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import java.util.Locale
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -188,8 +190,8 @@ import kotlin.math.abs
  */
 @Composable
 fun rememberCalibratedDuyuniLetterSpacing(
-    arabicText: String = "ديـــوني",
-    englishText: String = "Duyuni",
+    arabicText: String = LocalStrings.current.brandArabic,
+    englishText: String = LocalStrings.current.brandLatin,
     arabicStyle: TextStyle = MaterialTheme.typography.titleMedium.copy(
         fontFamily = CairoFontFamily,
         fontSize = 17.5.sp,
@@ -255,11 +257,18 @@ fun HomeScreen(
     val currentAppFontSize by AppFontSizeManager.fontSize.collectAsStateWithLifecycle()
     val fontScale = currentAppFontSize.scaleFactor
     var showEditNameDialog by rememberSaveable { mutableStateOf(false) }
-    var selectedCustomerIds by remember { mutableStateOf(setOf<String>()) }
-    var personToDelete by remember { mutableStateOf<Person?>(null) }
-    var personToArchive by remember { mutableStateOf<Person?>(null) }
-    var showMultiDeleteConfirm by remember { mutableStateOf(false) }
-    var showMultiArchiveConfirm by remember { mutableStateOf(false) }
+    var selectedCustomerIds by rememberSaveable(
+        stateSaver = listSaver(
+            save = { it.toList() },
+            restore = { it.toSet() }
+        )
+    ) { mutableStateOf(emptySet<String>()) }
+    var personToDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var personToArchiveId by rememberSaveable { mutableStateOf<String?>(null) }
+    val personToDelete = personToDeleteId?.let { id -> peopleWithBalances.find { it.person.id == id }?.person }
+    val personToArchive = personToArchiveId?.let { id -> peopleWithBalances.find { it.person.id == id }?.person }
+    var showMultiDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var showMultiArchiveConfirm by rememberSaveable { mutableStateOf(false) }
 
     val isSelectionMode = selectedCustomerIds.isNotEmpty()
 
@@ -495,19 +504,19 @@ fun HomeScreen(
                                     lineHeight = (15 * fontScale).sp
                                 )
                                 val duyuniLetterSpacing = rememberCalibratedDuyuniLetterSpacing(
-                                    arabicText = "ديـــوني",
-                                    englishText = "Duyuni",
+                                    arabicText = strings.brandArabic,
+                                    englishText = strings.brandLatin,
                                     arabicStyle = arabicStyle,
                                     englishStyle = englishStyleBase
                                 )
 
                                 Text(
-                                    text = "ديـــوني",
+                                    text = strings.brandArabic,
                                     style = arabicStyle,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Duyuni",
+                                    text = strings.brandLatin,
                                     style = englishStyleBase.copy(letterSpacing = duyuniLetterSpacing),
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
                                     modifier = Modifier.padding(bottom = 2.dp)
@@ -626,7 +635,7 @@ fun HomeScreen(
                             val selectedText = when (count) {
                                 1 -> strings.multiSelectOne
                                 2 -> strings.multiSelectTwo
-                                else -> String.format(strings.multiSelectMany, count)
+                                else -> String.format(Locale.US, strings.multiSelectMany, count)
                             }
                             Text(
                                 text = selectedText,
@@ -822,11 +831,11 @@ fun HomeScreen(
                         confirmValueChange = { dismissValue ->
                             when (dismissValue) {
                                 SwipeToDismissBoxValue.StartToEnd -> {
-                                    personToArchive = pwb.person
+                                    personToArchiveId = pwb.person.id
                                     false
                                 }
                                 SwipeToDismissBoxValue.EndToStart -> {
-                                    personToDelete = pwb.person
+                                    personToDeleteId = pwb.person.id
                                     false
                                 }
                                 SwipeToDismissBoxValue.Settled -> false
@@ -916,9 +925,9 @@ fun HomeScreen(
 
     // Single person delete confirmation dialog
     if (personToDelete != null) {
-        val targetPerson = personToDelete!!
+        val targetPerson = personToDelete
         AlertDialog(
-            onDismissRequest = { personToDelete = null },
+            onDismissRequest = { personToDeleteId = null },
             title = {
                 Text(
                     text = strings.confirmDeletePersonTitle,
@@ -938,7 +947,7 @@ fun HomeScreen(
                         val id = targetPerson.id
                         onDeletePerson(id)
                         selectedCustomerIds = selectedCustomerIds - id
-                        personToDelete = null
+                        personToDeleteId = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.testTag("confirm_delete_person_button")
@@ -948,7 +957,7 @@ fun HomeScreen(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { personToDelete = null },
+                    onClick = { personToDeleteId = null },
                     modifier = Modifier.testTag("cancel_delete_person_button")
                 ) {
                     Text(strings.cancel)
@@ -959,9 +968,9 @@ fun HomeScreen(
 
     // Single person archive confirmation dialog
     if (personToArchive != null) {
-        val targetPerson = personToArchive!!
+        val targetPerson = personToArchive
         AlertDialog(
-            onDismissRequest = { personToArchive = null },
+            onDismissRequest = { personToArchiveId = null },
             title = {
                 Text(
                     text = strings.archiveCustomerDialogTitle,
@@ -980,7 +989,7 @@ fun HomeScreen(
                         val id = targetPerson.id
                         onArchivePeople(listOf(id))
                         selectedCustomerIds = selectedCustomerIds - id
-                        personToArchive = null
+                        personToArchiveId = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                     modifier = Modifier.testTag("confirm_archive_person_button")
@@ -990,7 +999,7 @@ fun HomeScreen(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { personToArchive = null },
+                    onClick = { personToArchiveId = null },
                     modifier = Modifier.testTag("cancel_archive_person_button")
                 ) {
                     Text(strings.cancel)
@@ -1005,7 +1014,7 @@ fun HomeScreen(
         val confirmMsg = when (count) {
             1 -> strings.deleteCustomerConfirmOne
             2 -> strings.deleteCustomerConfirmTwo
-            else -> String.format(strings.deleteCustomerConfirmMany, count)
+            else -> String.format(Locale.US, strings.deleteCustomerConfirmMany, count)
         }
         AlertDialog(
             onDismissRequest = { showMultiDeleteConfirm = false },
@@ -1050,7 +1059,7 @@ fun HomeScreen(
         val confirmMsg = when (count) {
             1 -> strings.archiveConfirmSingle
             2 -> strings.archiveConfirmTwo
-            else -> String.format(strings.archiveConfirmMany, count)
+            else -> String.format(Locale.US, strings.archiveConfirmMany, count)
         }
         AlertDialog(
             onDismissRequest = { showMultiArchiveConfirm = false },

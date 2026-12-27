@@ -29,6 +29,7 @@ import com.duyuni.app.model.PersonWithBalance
 import com.duyuni.app.model.TransactionType
 import com.duyuni.app.model.TransactionWithRepayments
 import com.duyuni.app.util.AuthErrorResolver
+import com.duyuni.app.util.DebtErrorResolver
 import com.duyuni.app.util.Formatters
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
@@ -48,6 +49,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
@@ -139,8 +142,28 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    private var lastObservedSessionUserId: String? = null
+    private var clearedSessionForUserId: String? = null
+
     init {
+        val uidBeforeReconcile = extractSessionUserId(authManager.authState.value)
+            ?: authManager.currentSession.value?.userId
         authManager.reconcileGhostSessionIfNeeded()
+        val uidAfterReconcile = extractSessionUserId(authManager.authState.value)
+            ?: authManager.currentSession.value?.userId
+        if (uidBeforeReconcile != null && uidAfterReconcile != uidBeforeReconcile) {
+            clearUiStateOnSessionEnd(forUserId = uidBeforeReconcile)
+        } else if (uidAfterReconcile != null) {
+            clearAppLockIfOwnerMismatch(uidAfterReconcile)
+        } else if (authManager.authState.value is AuthState.Unauthenticated && appLockStore.isEnabled()) {
+            clearAppLockState()
+        }
+        lastObservedSessionUserId = uidAfterReconcile
+        viewModelScope.launch {
+            authManager.authState.collect { state ->
+                handleAuthStateTransition(state)
+            }
+        }
         try {
             connectivityManager?.registerDefaultNetworkCallback(networkCallback)
             hasRegisteredNetworkCallback = true
@@ -416,15 +439,22 @@ class MainViewModel @JvmOverloads constructor(
     val selectedPersonId: StateFlow<String?> =
         savedStateHandle.getStateFlow<String?>(KEY_SELECTED_PERSON_ID, null)
 
-    val pendingNotificationTxId: StateFlow<String?> =
-        savedStateHandle.getStateFlow<String?>(KEY_PENDING_NOTIFICATION_TX_ID, null)
+    private val _pendingNotificationTxId = MutableStateFlow(
+        savedStateHandle.get<String>(KEY_PENDING_NOTIFICATION_TX_ID)
+    )
+    val pendingNotificationTxId: StateFlow<String?> = _pendingNotificationTxId.asStateFlow()
 
     private fun setSelectedPersonId(personId: String?) {
         savedStateHandle[KEY_SELECTED_PERSON_ID] = personId
     }
 
     private fun setPendingNotificationTxId(txId: String?) {
-        savedStateHandle[KEY_PENDING_NOTIFICATION_TX_ID] = txId
+        if (txId == null) {
+            savedStateHandle.remove<String>(KEY_PENDING_NOTIFICATION_TX_ID)
+        } else {
+            savedStateHandle[KEY_PENDING_NOTIFICATION_TX_ID] = txId
+        }
+        _pendingNotificationTxId.value = txId
     }
 
     fun openTransactionFromNotification(transactionId: String?) {
@@ -441,11 +471,14 @@ class MainViewModel @JvmOverloads constructor(
             _showAuthDialog.value = false
             _showAddPersonDialog.value = false
             _editingPerson.value = null
+            _personDialogError.value = null
             _showAddTransactionDialog.value = false
             _editingTransaction.value = null
             _preselectedPersonId.value = null
+            _transactionDialogError.value = null
             _showRecordPaymentDialog.value = false
             _transactionForPaymentId.value = null
+            _repaymentDialogError.value = null
             _showGuestAccountRequiredDialog.value = false
             _showConfirmGoogleLinkDialog.value = false
             _confirmGoogleLinkError.value = null
@@ -523,8 +556,35 @@ class MainViewModel @JvmOverloads constructor(
     private val _isSavingRepayment = MutableStateFlow(false)
     val isSavingRepayment: StateFlow<Boolean> = _isSavingRepayment.asStateFlow()
 
+    private val _personDialogError = MutableStateFlow<String?>(null)
+    val personDialogError: StateFlow<String?> = _personDialogError.asStateFlow()
+
+    private val _transactionDialogError = MutableStateFlow<String?>(null)
+    val transactionDialogError: StateFlow<String?> = _transactionDialogError.asStateFlow()
+
+    private val _repaymentDialogError = MutableStateFlow<String?>(null)
+    val repaymentDialogError: StateFlow<String?> = _repaymentDialogError.asStateFlow()
+
+    fun clearPersonDialogError() {
+        _personDialogError.value = null
+    }
+
+    fun clearTransactionDialogError() {
+        _transactionDialogError.value = null
+    }
+
+    fun clearRepaymentDialogError() {
+        _repaymentDialogError.value = null
+    }
+
     private val _showAuthDialog = MutableStateFlow(false)
     val showAuthDialog: StateFlow<Boolean> = _showAuthDialog.asStateFlow()
+
+    private val _authInitialTab = MutableStateFlow(0)
+    val authInitialTab: StateFlow<Int> = _authInitialTab.asStateFlow()
+
+    private val _isAuthLoading = MutableStateFlow(false)
+    val isAuthLoading: StateFlow<Boolean> = _isAuthLoading.asStateFlow()
 
     private val _showSettingsDialog = MutableStateFlow(false)
     val showSettingsDialog: StateFlow<Boolean> = _showSettingsDialog.asStateFlow()
@@ -532,12 +592,14 @@ class MainViewModel @JvmOverloads constructor(
     private val _showGuestAccountRequiredDialog = MutableStateFlow(false)
     val showGuestAccountRequiredDialog: StateFlow<Boolean> = _showGuestAccountRequiredDialog.asStateFlow()
 
-    fun openAuthDialog() {
+    fun openAuthDialog(initialTab: Int = 0) {
+        _authInitialTab.value = initialTab
         _showAuthDialog.value = true
     }
 
     fun dismissAuthDialog() {
         _showAuthDialog.value = false
+        _authInitialTab.value = 0
     }
 
     fun openSettingsDialog() {
@@ -552,20 +614,33 @@ class MainViewModel @JvmOverloads constructor(
         _showGuestAccountRequiredDialog.value = false
     }
 
-    fun openAuthFromGuestPrompt() {
+    fun openSignUpFromGuestPrompt() {
         _showGuestAccountRequiredDialog.value = false
+        _authInitialTab.value = 1
         _showAuthDialog.value = true
+    }
+
+    fun openSignInFromGuestPrompt() {
+        _showGuestAccountRequiredDialog.value = false
+        _authInitialTab.value = 0
+        _showAuthDialog.value = true
+    }
+
+    fun openAuthFromGuestPrompt() {
+        openSignInFromGuestPrompt()
     }
 
     fun dismissAddPersonDialog() {
         _showAddPersonDialog.value = false
         _editingPerson.value = null
+        _personDialogError.value = null
     }
 
     fun dismissAddTransactionDialog() {
         _showAddTransactionDialog.value = false
         _editingTransaction.value = null
         _preselectedPersonId.value = null
+        _transactionDialogError.value = null
     }
 
     fun isGuest(): Boolean = currentSession.value?.userId == "guest" || currentSession.value?.isLocalOnly == true
@@ -592,12 +667,14 @@ class MainViewModel @JvmOverloads constructor(
     fun openAddPerson() {
         if (checkGuestProtectedAction()) return
         _editingPerson.value = null
+        _personDialogError.value = null
         _showAddPersonDialog.value = true
     }
 
     fun openEditPerson(person: Person) {
         if (checkGuestProtectedAction()) return
         _editingPerson.value = person
+        _personDialogError.value = null
         _showAddPersonDialog.value = true
     }
 
@@ -606,6 +683,7 @@ class MainViewModel @JvmOverloads constructor(
         _editingTransaction.value = null
         _preselectedPersonId.value = personId ?: selectedPersonId.value
         _preselectedTransactionType.value = defaultType
+        _transactionDialogError.value = null
         _showAddTransactionDialog.value = true
     }
 
@@ -614,18 +692,21 @@ class MainViewModel @JvmOverloads constructor(
         _editingTransaction.value = tx
         _preselectedPersonId.value = tx.personId
         _preselectedTransactionType.value = tx.type
+        _transactionDialogError.value = null
         _showAddTransactionDialog.value = true
     }
 
     fun openRecordPayment(txWithRepayments: TransactionWithRepayments) {
         if (checkGuestProtectedAction()) return
         _transactionForPaymentId.value = txWithRepayments.transaction.id
+        _repaymentDialogError.value = null
         _showRecordPaymentDialog.value = true
     }
 
     fun dismissRecordPayment() {
         _showRecordPaymentDialog.value = false
         _transactionForPaymentId.value = null
+        _repaymentDialogError.value = null
     }
 
     fun savePerson(
@@ -639,16 +720,29 @@ class MainViewModel @JvmOverloads constructor(
         val current = _editingPerson.value
         val userId = currentSession.value?.userId ?: return
         viewModelScope.launch {
+            if (_showAddPersonDialog.value) {
+                _personDialogError.value = null
+            } else if (_showAddTransactionDialog.value) {
+                _transactionDialogError.value = null
+            }
             if (current == null) {
                 val res = repository.addPerson(userId, firstName, lastName, phone, notes)
                 if (res.isSuccess) {
                     _showAddPersonDialog.value = false
+                    _personDialogError.value = null
                     res.getOrNull()?.let { created ->
                         onCreated?.invoke(created)
                     }
                     _snackbarEvent.emit(curStrings().snackbarPersonAdded)
                 } else {
-                    _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+                    val errorMsg = DebtErrorResolver.resolve(res.exceptionOrNull(), curStrings(), currentLanguage.value)
+                    if (_showAddPersonDialog.value) {
+                        _personDialogError.value = errorMsg
+                    } else if (_showAddTransactionDialog.value) {
+                        _transactionDialogError.value = errorMsg
+                    } else {
+                        _snackbarEvent.emit(errorMsg)
+                    }
                 }
             } else {
                 val res = repository.updatePerson(
@@ -658,9 +752,15 @@ class MainViewModel @JvmOverloads constructor(
                 if (res.isSuccess) {
                     _showAddPersonDialog.value = false
                     _editingPerson.value = null
+                    _personDialogError.value = null
                     _snackbarEvent.emit(curStrings().snackbarPersonUpdated)
                 } else {
-                    _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+                    val errorMsg = DebtErrorResolver.resolve(res.exceptionOrNull(), curStrings(), currentLanguage.value)
+                    if (_showAddPersonDialog.value) {
+                        _personDialogError.value = errorMsg
+                    } else {
+                        _snackbarEvent.emit(errorMsg)
+                    }
                 }
             }
         }
@@ -702,7 +802,7 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 // TODO: Stage 3 will add dedicated AppStrings keys for archive/restore snackbars
             } else {
-                _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+                _snackbarEvent.emit(DebtErrorResolver.resolve(res.exceptionOrNull(), curStrings(), currentLanguage.value))
             }
         }
     }
@@ -718,7 +818,7 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 // TODO: Stage 3 will add dedicated AppStrings keys for archive/restore snackbars
             } else {
-                _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+                _snackbarEvent.emit(DebtErrorResolver.resolve(res.exceptionOrNull(), curStrings(), currentLanguage.value))
             }
         }
     }
@@ -735,7 +835,7 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 // TODO: Stage 3 will add dedicated AppStrings keys for archive/restore snackbars
             } else {
-                _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+                _snackbarEvent.emit(DebtErrorResolver.resolve(res.exceptionOrNull(), curStrings(), currentLanguage.value))
             }
         }
     }
@@ -752,7 +852,7 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 // TODO: Stage 3 will add dedicated AppStrings keys for archive/restore snackbars
             } else {
-                _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+                _snackbarEvent.emit(DebtErrorResolver.resolve(res.exceptionOrNull(), curStrings(), currentLanguage.value))
             }
         }
     }
@@ -773,6 +873,7 @@ class MainViewModel @JvmOverloads constructor(
         val current = _editingTransaction.value
         val userId = currentSession.value?.userId ?: return
         _isSavingTransaction.value = true
+        _transactionDialogError.value = null
         viewModelScope.launch {
             try {
                 if (current == null) {
@@ -791,9 +892,14 @@ class MainViewModel @JvmOverloads constructor(
                     if (res.isSuccess) {
                         _showAddTransactionDialog.value = false
                         _preselectedPersonId.value = null
+                        _transactionDialogError.value = null
                         _snackbarEvent.emit(curStrings().snackbarTxRecorded)
                     } else {
-                        _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+                        _transactionDialogError.value = DebtErrorResolver.resolve(
+                            res.exceptionOrNull(),
+                            curStrings(),
+                            currentLanguage.value
+                        )
                     }
                 } else {
                     val updated = current.copy(
@@ -811,9 +917,14 @@ class MainViewModel @JvmOverloads constructor(
                         _showAddTransactionDialog.value = false
                         _editingTransaction.value = null
                         _preselectedPersonId.value = null
+                        _transactionDialogError.value = null
                         _snackbarEvent.emit(curStrings().snackbarTxUpdated)
                     } else {
-                        _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+                        _transactionDialogError.value = DebtErrorResolver.resolve(
+                            res.exceptionOrNull(),
+                            curStrings(),
+                            currentLanguage.value
+                        )
                     }
                 }
             } finally {
@@ -830,7 +941,9 @@ class MainViewModel @JvmOverloads constructor(
             if (res.isSuccess) {
                 _snackbarEvent.emit(curStrings().snackbarTxDeleted)
             } else {
-                _snackbarEvent.emit(res.exceptionOrNull()?.message ?: curStrings().errorTransactionDeleteFailed)
+                _snackbarEvent.emit(
+                    DebtErrorResolver.resolve(res.exceptionOrNull(), curStrings(), currentLanguage.value)
+                )
             }
         }
     }
@@ -847,6 +960,7 @@ class MainViewModel @JvmOverloads constructor(
         if (_isSavingRepayment.value) return
         val userId = currentSession.value?.userId ?: return
         _isSavingRepayment.value = true
+        _repaymentDialogError.value = null
         viewModelScope.launch {
             try {
                 val res = repository.recordRepayment(
@@ -860,9 +974,14 @@ class MainViewModel @JvmOverloads constructor(
                 if (res.isSuccess) {
                     _showRecordPaymentDialog.value = false
                     _transactionForPaymentId.value = null
+                    _repaymentDialogError.value = null
                     _snackbarEvent.emit("${curStrings().snackbarPaymentRecorded} (${Formatters.formatCurrency(amount, currencyCode, currentLanguage.value)})")
                 } else {
-                    _snackbarEvent.emit(res.exceptionOrNull()?.message ?: "Error")
+                    _repaymentDialogError.value = DebtErrorResolver.resolve(
+                        res.exceptionOrNull(),
+                        curStrings(),
+                        currentLanguage.value
+                    )
                 }
             } finally {
                 _isSavingRepayment.value = false
@@ -934,91 +1053,130 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    fun signIn(email: String, pass: String, onComplete: (Boolean, String?) -> Unit = { _, _ -> }) {
+    fun signIn(
+        email: String,
+        pass: String,
+        emitErrorSnackbar: Boolean = true,
+        onComplete: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        if (_isAuthLoading.value) return
+        _isAuthLoading.value = true
         viewModelScope.launch {
-            val res = authManager.signInWithEmail(email, pass)
-            if (res.isSuccess) {
-                _showAuthDialog.value = false
-                _snackbarEvent.emit("${curStrings().snackbarSignedIn} (${res.getOrNull()?.email})")
-                syncNow()
-                onComplete(true, null)
-            } else {
-                val errMsg = AuthErrorResolver.resolve(res.exceptionOrNull(), curStrings(), curStrings().errorSignInFailed)
-                _snackbarEvent.emit(errMsg)
-                onComplete(false, errMsg)
+            try {
+                val res = authManager.signInWithEmail(email, pass)
+                if (res.isSuccess) {
+                    _showAuthDialog.value = false
+                    _snackbarEvent.emit("${curStrings().snackbarSignedIn} (${res.getOrNull()?.email})")
+                    syncNow()
+                    onComplete(true, null)
+                } else {
+                    val errMsg = AuthErrorResolver.resolve(res.exceptionOrNull(), curStrings(), curStrings().errorSignInFailed)
+                    if (emitErrorSnackbar) {
+                        _snackbarEvent.emit(errMsg)
+                    }
+                    onComplete(false, errMsg)
+                }
+            } finally {
+                _isAuthLoading.value = false
             }
         }
     }
 
-    fun signUp(email: String, pass: String, onComplete: (Boolean, String?) -> Unit = { _, _ -> }) {
+    fun signUp(
+        email: String,
+        pass: String,
+        emitErrorSnackbar: Boolean = true,
+        onComplete: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        if (_isAuthLoading.value) return
+        _isAuthLoading.value = true
         viewModelScope.launch {
-            val res = authManager.signUpWithEmail(email, pass)
-            if (res.isSuccess) {
-                _showAuthDialog.value = false
-                _snackbarEvent.emit(curStrings().verifyEmailSentSuccess)
-                onComplete(true, null)
-            } else {
-                val errMsg = AuthErrorResolver.resolve(res.exceptionOrNull(), curStrings(), curStrings().errorSignUpFailed)
-                _snackbarEvent.emit(errMsg)
-                onComplete(false, errMsg)
+            try {
+                val res = authManager.signUpWithEmail(email, pass)
+                if (res.isSuccess) {
+                    _showAuthDialog.value = false
+                    _snackbarEvent.emit(curStrings().verifyEmailSentSuccess)
+                    onComplete(true, null)
+                } else {
+                    val errMsg = AuthErrorResolver.resolve(res.exceptionOrNull(), curStrings(), curStrings().errorSignUpFailed)
+                    if (emitErrorSnackbar) {
+                        _snackbarEvent.emit(errMsg)
+                    }
+                    onComplete(false, errMsg)
+                }
+            } finally {
+                _isAuthLoading.value = false
             }
         }
     }
 
-    fun signInWithGoogle(onComplete: (Boolean, String?) -> Unit = { _, _ -> }) {
+    fun signInWithGoogle(
+        emitErrorSnackbar: Boolean = true,
+        onComplete: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        if (_isAuthLoading.value) return
+        _isAuthLoading.value = true
         viewModelScope.launch {
-            val activityContext = awaitActivityContext() ?: run {
-                val errMsg = curStrings().googleSignInFailed
-                _snackbarEvent.emit(errMsg)
-                onComplete(false, errMsg)
-                return@launch
-            }
-            val res = authManager.signInWithGoogle(
-                activityContext = activityContext,
-                onConfirmCreateNewAccount = { email ->
-                    suspendCancellableCoroutine { cont ->
-                        cont.invokeOnCancellation {
-                            _unlinkedGooglePrompt.value = null
-                        }
-                        _unlinkedGooglePrompt.value = UnlinkedGooglePrompt(
-                            email = email,
-                            onConfirm = {
+            try {
+                val activityContext = awaitActivityContext() ?: run {
+                    val errMsg = curStrings().googleSignInFailed
+                    if (emitErrorSnackbar) {
+                        _snackbarEvent.emit(errMsg)
+                    }
+                    onComplete(false, errMsg)
+                    return@launch
+                }
+                val res = authManager.signInWithGoogle(
+                    activityContext = activityContext,
+                    onConfirmCreateNewAccount = { email ->
+                        suspendCancellableCoroutine { cont ->
+                            cont.invokeOnCancellation {
                                 _unlinkedGooglePrompt.value = null
-                                if (cont.isActive) cont.resume(true)
-                            },
-                            onCancel = {
-                                _unlinkedGooglePrompt.value = null
-                                if (cont.isActive) cont.resume(false)
                             }
-                        )
+                            _unlinkedGooglePrompt.value = UnlinkedGooglePrompt(
+                                email = email,
+                                onConfirm = {
+                                    _unlinkedGooglePrompt.value = null
+                                    if (cont.isActive) cont.resume(true)
+                                },
+                                onCancel = {
+                                    _unlinkedGooglePrompt.value = null
+                                    if (cont.isActive) cont.resume(false)
+                                }
+                            )
+                        }
                     }
-                }
-            )
-            if (res.isSuccess) {
-                _showAuthDialog.value = false
-                _snackbarEvent.emit("${curStrings().snackbarSignedIn} (${res.getOrNull()?.email})")
-                syncNow()
-                onComplete(true, null)
-            } else {
-                val ex = res.exceptionOrNull()
-                val isCancelled = ex is GetCredentialCancellationException ||
-                    ex?.cause is GetCredentialCancellationException
-                val errMsg = if (isCancelled) {
-                    if (ex?.message == AuthError.ACCOUNT_CREATION_CANCELLED.name) {
-                        curStrings().authErrorAccountCreationCancelled
+                )
+                if (res.isSuccess) {
+                    _showAuthDialog.value = false
+                    _snackbarEvent.emit("${curStrings().snackbarSignedIn} (${res.getOrNull()?.email})")
+                    syncNow()
+                    onComplete(true, null)
+                } else {
+                    val ex = res.exceptionOrNull()
+                    val isCancelled = ex is GetCredentialCancellationException ||
+                        ex?.cause is GetCredentialCancellationException
+                    val errMsg = if (isCancelled) {
+                        if (ex?.message == AuthError.ACCOUNT_CREATION_CANCELLED.name) {
+                            curStrings().authErrorAccountCreationCancelled
+                        } else {
+                            curStrings().googleSignInCancelled
+                        }
                     } else {
-                        curStrings().googleSignInCancelled
+                        AuthErrorResolver.resolve(ex, curStrings(), curStrings().googleSignInFailed)
                     }
-                } else {
-                    AuthErrorResolver.resolve(ex, curStrings(), curStrings().googleSignInFailed)
+                    if (isCancelled) {
+                        android.util.Log.i("GoogleAuth", "Google Sign-In cancelled in MainViewModel")
+                    } else {
+                        android.util.Log.e("GoogleAuth", "Google Sign-In failed in MainViewModel: $errMsg", ex)
+                    }
+                    if (emitErrorSnackbar) {
+                        _snackbarEvent.emit(errMsg)
+                    }
+                    onComplete(false, errMsg)
                 }
-                if (isCancelled) {
-                    android.util.Log.i("GoogleAuth", "Google Sign-In cancelled in MainViewModel")
-                } else {
-                    android.util.Log.e("GoogleAuth", "Google Sign-In failed in MainViewModel: $errMsg", ex)
-                }
-                _snackbarEvent.emit(errMsg)
-                onComplete(false, errMsg)
+            } finally {
+                _isAuthLoading.value = false
             }
         }
     }
@@ -1104,6 +1262,12 @@ class MainViewModel @JvmOverloads constructor(
         _confirmGoogleLinkError.value = null
         _showConfirmGoogleLinkDialog.value = true
     }
+
+    val pendingUnifiedEmail: StateFlow<String?> = authManager.pendingUnifiedEmail
+
+    val isGoogleUserState: StateFlow<Boolean> = authManager.isGoogleUserFlow
+
+    val hasPasswordProviderState: StateFlow<Boolean> = authManager.hasPasswordProviderFlow
 
     fun getPendingUnifiedEmail(): String? = authManager.getPendingUnifiedEmail()
 
@@ -1478,7 +1642,56 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    private fun clearUiStateOnSessionEnd() {
+    private fun extractSessionUserId(state: AuthState): String? = when (state) {
+        is AuthState.Authenticated -> state.session.userId
+        is AuthState.NeedsEmailVerification -> state.session.userId
+        is AuthState.Unauthenticated, is AuthState.Loading -> null
+    }
+
+    private fun clearAppLockState() {
+        appLockStore.clearAll()
+        appLockManager.unlock()
+        _appLockEnabled.value = false
+        refreshAppLockStatus()
+    }
+
+    private fun clearAppLockIfOwnerMismatch(activeUserId: String) {
+        if (activeUserId == "guest") {
+            clearAppLockState()
+            return
+        }
+        val storedOwner = appLockStore.getOwnerUid()
+        if (!storedOwner.isNullOrBlank() && storedOwner != activeUserId) {
+            clearAppLockState()
+        }
+    }
+
+    private fun handleAuthStateTransition(state: AuthState) {
+        if (state is AuthState.Loading) return
+        val newUid = extractSessionUserId(state)
+        val prevUid = lastObservedSessionUserId
+        if (newUid == prevUid) {
+            if (newUid == null && state is AuthState.Unauthenticated && appLockStore.isEnabled()) {
+                clearAppLockState()
+            } else if (newUid != null) {
+                clearAppLockIfOwnerMismatch(newUid)
+            }
+            return
+        }
+        lastObservedSessionUserId = newUid
+        if (prevUid != null) {
+            clearUiStateOnSessionEnd(forUserId = prevUid)
+        }
+        if (newUid != null) {
+            clearAppLockIfOwnerMismatch(newUid)
+            clearedSessionForUserId = null
+        }
+    }
+
+    private fun clearUiStateOnSessionEnd(forUserId: String? = lastObservedSessionUserId) {
+        if (forUserId != null && clearedSessionForUserId == forUserId) {
+            return
+        }
         syncNowJob?.cancel()
         syncNowJob = null
         connectivityRetryJob?.cancel()
@@ -1486,11 +1699,14 @@ class MainViewModel @JvmOverloads constructor(
 
         _showAddPersonDialog.value = false
         _editingPerson.value = null
+        _personDialogError.value = null
         _showAddTransactionDialog.value = false
         _editingTransaction.value = null
         _preselectedPersonId.value = null
+        _transactionDialogError.value = null
         _showRecordPaymentDialog.value = false
         _transactionForPaymentId.value = null
+        _repaymentDialogError.value = null
         _showGuestAccountRequiredDialog.value = false
         _showConfirmGoogleLinkDialog.value = false
         _confirmGoogleLinkError.value = null
@@ -1513,19 +1729,18 @@ class MainViewModel @JvmOverloads constructor(
         resetAppLockRecoveryState()
         syncManager.resetSyncState()
 
-        appLockStore.clearAll()
-        appLockManager.unlock()
-        _appLockEnabled.value = false
-        refreshAppLockStatus()
+        clearAppLockState()
+        clearedSessionForUserId = forUserId
     }
 
     suspend fun deleteAccountWithPassword(password: String): Result<Unit> {
         return viewModelScope.async {
-            val res = authManager.deleteAccountWithPassword(password) { uid ->
-                repository.deleteAllUserData(uid)
+            val uid = currentSession.value?.userId
+            val res = authManager.deleteAccountWithPassword(password) { targetUid ->
+                repository.deleteAllUserData(targetUid)
             }
             if (res.isSuccess) {
-                clearUiStateOnSessionEnd()
+                clearUiStateOnSessionEnd(forUserId = uid)
                 _snackbarEvent.emit(curStrings().successAccountDeleted)
             }
             res
@@ -1534,11 +1749,12 @@ class MainViewModel @JvmOverloads constructor(
 
     suspend fun deleteAccountWithGoogle(context: android.content.Context): Result<Unit> {
         return viewModelScope.async {
-            val res = authManager.deleteAccountWithGoogle(context) { uid ->
-                repository.deleteAllUserData(uid)
+            val uid = currentSession.value?.userId
+            val res = authManager.deleteAccountWithGoogle(context) { targetUid ->
+                repository.deleteAllUserData(targetUid)
             }
             if (res.isSuccess) {
-                clearUiStateOnSessionEnd()
+                clearUiStateOnSessionEnd(forUserId = uid)
                 _snackbarEvent.emit(curStrings().successAccountDeleted)
             }
             res
@@ -1550,7 +1766,7 @@ class MainViewModel @JvmOverloads constructor(
         if (com.duyuni.app.BuildConfig.DEBUG) {
             android.util.Log.d("UnifiedFlowLog", "[MainViewModel.signOut] called")
         }
-        clearUiStateOnSessionEnd()
+        clearUiStateOnSessionEnd(forUserId = uid)
         viewModelScope.launch {
             if (!uid.isNullOrBlank()) {
                 repository.cancelAllRemindersForUser(uid)
@@ -1572,20 +1788,22 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    suspend fun verifyAppLockPin(pin: String): Boolean {
+    private val pinVerificationMutex = Mutex()
+
+    suspend fun verifyAppLockPin(pin: String): Boolean = pinVerificationMutex.withLock {
         if (appLockStore.isLockedOut()) {
             refreshAppLockStatus()
-            return false
+            return@withLock false
         }
         val valid = appLockStore.verifyPin(pin)
         if (valid) {
             appLockManager.unlock()
             refreshAppLockStatus()
-            return true
+            true
         } else {
             appLockStore.recordFailedAttempt()
             refreshAppLockStatus()
-            return false
+            false
         }
     }
 
@@ -1655,7 +1873,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun setAppLockPin(newPin: String) {
         viewModelScope.launch {
-            appLockStore.setPin(newPin)
+            appLockStore.setPin(newPin, ownerUid = currentSession.value?.userId)
             _appLockEnabled.value = true
             appLockManager.unlock()
             _showAppLockSetPinDialog.value = false

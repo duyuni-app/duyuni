@@ -58,6 +58,8 @@ import com.duyuni.app.util.LocalStrings
 @Composable
 fun AddEditPersonDialog(
     personToEdit: Person? = null,
+    externalError: String? = null,
+    onClearExternalError: () -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (firstName: String, lastName: String, phone: String, notes: String) -> Unit
 ) {
@@ -85,6 +87,7 @@ fun AddEditPersonDialog(
                     phoneNumber = Formatters.normalizePhoneNumber(phone)
                 }
                 firstNameError = null
+                onClearExternalError()
             }
         }
     }
@@ -100,7 +103,10 @@ fun AddEditPersonDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            onClearExternalError()
+            onDismiss()
+        },
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -123,6 +129,22 @@ fun AddEditPersonDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (!externalError.isNullOrBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("person_dialog_error")
+                    ) {
+                        Text(
+                            text = externalError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
                 if (personToEdit == null) {
                     // Contact picker button
                     Surface(
@@ -188,6 +210,7 @@ fun AddEditPersonDialog(
                     onValueChange = {
                         firstName = it
                         if (it.isNotBlank()) firstNameError = null
+                        onClearExternalError()
                     },
                     label = { Text("${strings.firstNameLabel} *") },
                     isError = firstNameError != null,
@@ -202,7 +225,10 @@ fun AddEditPersonDialog(
                 // Last name
                 DuyuniTextField(
                     value = lastName,
-                    onValueChange = { lastName = it },
+                    onValueChange = {
+                        lastName = it
+                        onClearExternalError()
+                    },
                     label = { Text(strings.lastNameLabel) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
@@ -214,7 +240,10 @@ fun AddEditPersonDialog(
                 // Phone number (with LTR direction)
                 DuyuniTextField(
                     value = phoneNumber,
-                    onValueChange = { phoneNumber = it },
+                    onValueChange = {
+                        phoneNumber = it
+                        onClearExternalError()
+                    },
                     label = { Text(strings.phoneNumberLabel) },
                     leadingIcon = {
                         Icon(Icons.Default.Phone, contentDescription = null, tint = MaterialTheme.colorScheme.outline)
@@ -234,7 +263,10 @@ fun AddEditPersonDialog(
                 // Notes
                 DuyuniTextField(
                     value = notes,
-                    onValueChange = { notes = it },
+                    onValueChange = {
+                        notes = it
+                        onClearExternalError()
+                    },
                     label = { Text(strings.notesOptionalLabel) },
                     placeholder = { Text(strings.notesPlaceholder) },
                     singleLine = false,
@@ -261,7 +293,10 @@ fun AddEditPersonDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = onDismiss,
+                onClick = {
+                    onClearExternalError()
+                    onDismiss()
+                },
                 modifier = Modifier.testTag("cancel_person_button")
             ) {
                 Text(strings.cancel)

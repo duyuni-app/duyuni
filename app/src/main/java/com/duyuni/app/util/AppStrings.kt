@@ -4,6 +4,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 
 interface AppStrings {
     val appName: String
+    val brandArabic: String
+    val brandLatin: String
+    val brandBilingual: String
     val privateAccount: String
     val signedInAs: String
 
@@ -108,6 +111,7 @@ interface AppStrings {
     val notesPlaceholder: String
     val validationAmountRequired: String
     val validationPersonRequired: String
+    val validationOwnerUnavailable: String
     val cancel: String
     val save: String
 
@@ -147,6 +151,8 @@ interface AppStrings {
     val userIdLabel: String
     val signInForCloudSync: String
     val signOut: String
+    val signOutConfirmTitle: String
+    val signOutConfirmMessage: String
     val synchronizationTitle: String
     val done: String
     val editDisplayName: String
@@ -332,8 +338,20 @@ interface AppStrings {
     val snackbarSyncDeferredRetry: String
     val errorSignInFailed: String
     val errorSignUpFailed: String
+    val errorGenericAuth: String
     val errorUnifiedLinkFailed: String
     val errorTransactionDeleteFailed: String
+    val debtErrorUnexpected: String
+    val debtErrorFirstNameEmpty: String
+    val debtErrorDuplicatePhone: String
+    val debtErrorRecordNotFound: String
+    val debtErrorAmountPositive: String
+    val debtErrorPersonRequired: String
+    val debtErrorAmountBelowRepaid: String
+    val debtErrorMoveToArchivedOrDeleted: String
+    val debtErrorRepaymentPositive: String
+    val debtErrorTransactionNotFound: String
+    val debtErrorRepaymentExceedsRemaining: String // format: %s
 
     // Group M — In-app banner & misc
     val bannerUnifiedAccountTitle: String
@@ -407,11 +425,14 @@ interface AppStrings {
     val appLockLockedOut: String // format: %d — consumer must use String.format(strings.appLockLockedOut, minutesRemaining)
     val appLockForgotPin: String
     val appLockResetViaAccount: String
+    val appLockResetDialogBody: String
+    val appLockResetConfirmButton: String
     val appLockSetPinTitle: String
     val appLockConfirmPinTitle: String
     val appLockEnterNewPin: String
     val appLockReenterPin: String
     val appLockPinMismatch: String
+    val appLockPinTooSimple: String
     val appLockPinSetSuccess: String
     val appLockRecoveryTitle: String
     val appLockRecoveryPrompt: String
@@ -439,6 +460,10 @@ interface AppStrings {
     // Group U — Accessibility contentDescriptions
     val duyuniLogoContentDescription: String
     val backspaceContentDescription: String
+    val showPassword: String
+    val hidePassword: String
+    val moreOptions: String
+    val appLockPinDigitsEntered: String // format: %1$d of %2$d
 
     // Group V — AuthManager localized error messages
     val authErrorFirebaseNotInitialized: String
@@ -500,6 +525,9 @@ object AppStringsProvider {
 
     val Arabic: AppStrings = object : AppStrings {
         override val appName = "ديـــوني"
+        override val brandArabic = "ديـــوني"
+        override val brandLatin = "Duyuni"
+        override val brandBilingual = "ديـــوني • Duyuni"
         override val privateAccount = "حساب خاص"
         override val signedInAs = "مسجل باسم"
 
@@ -598,6 +626,7 @@ object AppStringsProvider {
         override val notesPlaceholder = "اكتب أي تفاصيل إضافية هنا..."
         override val validationAmountRequired = "يرجى إدخال مبلغ صحيح أكبر من 0"
         override val validationPersonRequired = "يرجى اختيار أو إدخال اسم العميل"
+        override val validationOwnerUnavailable = "تعذر العثور على صاحب هذه المعاملة. يرجى إغلاق النافذة أو استعادة العميل."
         override val cancel = "إلغاء"
         override val save = "حفظ"
 
@@ -634,6 +663,8 @@ object AppStringsProvider {
         override val userIdLabel = "معرف المستخدم:"
         override val signInForCloudSync = "تسجيل الدخول للمزامنة"
         override val signOut = "تسجيل الخروج"
+        override val signOutConfirmTitle = "تأكيد تسجيل الخروج"
+        override val signOutConfirmMessage = "هل أنت متأكد من رغبتك في تسجيل الخروج؟ سيؤدي تسجيل الخروج إلى إزالة رمز قفل التطبيق (PIN) من هذا الجهاز."
         override val synchronizationTitle = "المزامنة السحابية"
         override val done = "تم"
         override val editDisplayName = "تعديل الاسم"
@@ -813,8 +844,20 @@ object AppStringsProvider {
         override val snackbarSyncDeferredRetry = "تأجلت المزامنة بسبب ضعف الشبكة. ستُعاد المحاولة تلقائياً."
         override val errorSignInFailed = "فشل تسجيل الدخول. يرجى التحقق من البيانات."
         override val errorSignUpFailed = "فشل إنشاء الحساب"
+        override val errorGenericAuth = "حدث خطأ غير متوقع أثناء المصادقة. يرجى المحاولة مرة أخرى."
         override val errorUnifiedLinkFailed = "فشل استكمال ربط حساب Google الجديد"
         override val errorTransactionDeleteFailed = "فشل حذف المعاملة"
+        override val debtErrorUnexpected = "حدث خطأ غير متوقع. يرجى المحاولة مرة أخرى."
+        override val debtErrorFirstNameEmpty = "لا يمكن ترك الاسم الأول فارغاً."
+        override val debtErrorDuplicatePhone = "يوجد شخص آخر بنفس رقم الهاتف في جهات اتصالك."
+        override val debtErrorRecordNotFound = "السجل لم يعد موجوداً."
+        override val debtErrorAmountPositive = "يجب أن يكون المبلغ أكبر من صفر."
+        override val debtErrorPersonRequired = "يرجى اختيار شخص."
+        override val debtErrorAmountBelowRepaid = "لا يمكن أن يكون المبلغ أقل من المبلغ المسدد بالفعل."
+        override val debtErrorMoveToArchivedOrDeleted = "لا يمكن نقل المعاملة إلى عميل مؤرشف أو محذوف."
+        override val debtErrorRepaymentPositive = "يجب أن يكون مبلغ الدفعة أكبر من صفر."
+        override val debtErrorTransactionNotFound = "تعذر العثور على المعاملة."
+        override val debtErrorRepaymentExceedsRemaining = "لا يمكن أن يتجاوز مبلغ الدفعة الرصيد المتبقي البالغ %s."
 
         // Group M — In-app banner & misc
         override val bannerUnifiedAccountTitle = "تغيير البريد وحساب Google المرتبط"
@@ -888,11 +931,14 @@ object AppStringsProvider {
         override val appLockLockedOut = "تم تجاوز عدد المحاولات. حاول بعد %d دقيقة، أو أعد التعيين عبر حسابك." // format: %d
         override val appLockForgotPin = "نسيت الرمز؟"
         override val appLockResetViaAccount = "إعادة التعيين عبر الحساب"
+        override val appLockResetDialogBody = "لإعادة تعيين رمز قفل التطبيق، ستحتاج إلى تأكيد هويتك عبر حسابك. بعد التحقق يمكنك تعيين رمز PIN جديد."
+        override val appLockResetConfirmButton = "تحقق من الحساب"
         override val appLockSetPinTitle = "تعيين رمز PIN"
         override val appLockConfirmPinTitle = "تأكيد رمز PIN"
         override val appLockEnterNewPin = "أدخل رمزًا جديدًا من 4 أرقام"
         override val appLockReenterPin = "أعد إدخال الرمز للتأكيد"
         override val appLockPinMismatch = "الرمزان غير متطابقين"
+        override val appLockPinTooSimple = "هذا الرمز سهل التخمين. تجنّب الأرقام المتكررة أو المتسلسلة."
         override val appLockPinSetSuccess = "تم تعيين رمز PIN بنجاح"
         override val appLockRecoveryTitle = "استعادة رمز PIN"
         override val appLockRecoveryPrompt = "أعد تأكيد هويتك لتعيين رمز جديد"
@@ -920,6 +966,10 @@ object AppStringsProvider {
         // Group U — Accessibility contentDescriptions
         override val duyuniLogoContentDescription = "شعار ديوني"
         override val backspaceContentDescription = "مسح"
+        override val showPassword = "إظهار كلمة المرور"
+        override val hidePassword = "إخفاء كلمة المرور"
+        override val moreOptions = "خيارات إضافية"
+        override val appLockPinDigitsEntered = "تم إدخال %1\$d من %2\$d أرقام"
 
         // Group V — AuthManager localized error messages
         override val authErrorFirebaseNotInitialized = "جلسة مصادقة Firebase غير متوفرة. يرجى تسجيل الدخول مجدداً."
@@ -979,6 +1029,9 @@ object AppStringsProvider {
 
     val English: AppStrings = object : AppStrings {
         override val appName = "Duyuni"
+        override val brandArabic = "ديـــوني"
+        override val brandLatin = "Duyuni"
+        override val brandBilingual = "ديـــوني • Duyuni"
         override val privateAccount = "Private Account"
         override val signedInAs = "Signed in as"
 
@@ -1077,6 +1130,7 @@ object AppStringsProvider {
         override val notesPlaceholder = "Enter any notes or details..."
         override val validationAmountRequired = "Please enter a valid amount greater than 0"
         override val validationPersonRequired = "Please select or enter a person name"
+        override val validationOwnerUnavailable = "Selected owner could not be found. Please reopen or restore this customer."
         override val cancel = "Cancel"
         override val save = "Save"
 
@@ -1113,6 +1167,8 @@ object AppStringsProvider {
         override val userIdLabel = "User ID:"
         override val signInForCloudSync = "Sign In for Cloud Sync"
         override val signOut = "Sign Out"
+        override val signOutConfirmTitle = "Sign out?"
+        override val signOutConfirmMessage = "Are you sure you want to sign out? Signing out will remove your App Lock PIN from this device."
         override val synchronizationTitle = "Synchronization"
         override val done = "Done"
         override val editDisplayName = "Edit Name"
@@ -1292,8 +1348,20 @@ object AppStringsProvider {
         override val snackbarSyncDeferredRetry = "Sync deferred due to network. Will retry."
         override val errorSignInFailed = "Sign-in failed. Please check your credentials."
         override val errorSignUpFailed = "Sign-up failed"
+        override val errorGenericAuth = "An unexpected authentication error occurred. Please try again."
         override val errorUnifiedLinkFailed = "Failed to complete linking the new Google account"
         override val errorTransactionDeleteFailed = "Failed to delete transaction"
+        override val debtErrorUnexpected = "An unexpected error occurred. Please try again."
+        override val debtErrorFirstNameEmpty = "First name cannot be empty."
+        override val debtErrorDuplicatePhone = "A person with this phone number already exists in your contacts."
+        override val debtErrorRecordNotFound = "Record no longer exists."
+        override val debtErrorAmountPositive = "Amount must be greater than zero."
+        override val debtErrorPersonRequired = "Please select a person."
+        override val debtErrorAmountBelowRepaid = "Amount cannot be less than already repaid amount."
+        override val debtErrorMoveToArchivedOrDeleted = "Cannot move transaction to an archived or deleted person."
+        override val debtErrorRepaymentPositive = "Repayment amount must be greater than zero."
+        override val debtErrorTransactionNotFound = "Transaction not found."
+        override val debtErrorRepaymentExceedsRemaining = "Repayment amount cannot exceed remaining balance of %s."
 
         // Group M — In-app banner & misc
         override val bannerUnifiedAccountTitle = "Change email and linked Google account"
@@ -1367,11 +1435,14 @@ object AppStringsProvider {
         override val appLockLockedOut = "Too many attempts. Try again in %d minutes, or reset via your account." // format: %d
         override val appLockForgotPin = "Forgot PIN?"
         override val appLockResetViaAccount = "Reset via account"
+        override val appLockResetDialogBody = "To reset your App Lock PIN, verify your identity with your account. After verification, you can choose a new PIN."
+        override val appLockResetConfirmButton = "Verify account"
         override val appLockSetPinTitle = "Set PIN"
         override val appLockConfirmPinTitle = "Confirm PIN"
         override val appLockEnterNewPin = "Enter a new 4-digit PIN"
         override val appLockReenterPin = "Re-enter the PIN to confirm"
         override val appLockPinMismatch = "PINs do not match"
+        override val appLockPinTooSimple = "This PIN is too easy to guess. Avoid repeated or sequential digits."
         override val appLockPinSetSuccess = "PIN set successfully"
         override val appLockRecoveryTitle = "Recover PIN"
         override val appLockRecoveryPrompt = "Verify your identity to set a new PIN"
@@ -1399,6 +1470,10 @@ object AppStringsProvider {
         // Group U — Accessibility contentDescriptions
         override val duyuniLogoContentDescription = "Duyuni Logo"
         override val backspaceContentDescription = "Backspace"
+        override val showPassword = "Show password"
+        override val hidePassword = "Hide password"
+        override val moreOptions = "More options"
+        override val appLockPinDigitsEntered = "%1\$d of %2\$d digits entered"
 
         // Group V — AuthManager localized error messages
         override val authErrorFirebaseNotInitialized = "Firebase authentication session unavailable. Please sign in again."
@@ -1458,6 +1533,9 @@ object AppStringsProvider {
 
     val French: AppStrings = object : AppStrings {
         override val appName = "Duyuni"
+        override val brandArabic = "ديـــوني"
+        override val brandLatin = "Duyuni"
+        override val brandBilingual = "ديـــوني • Duyuni"
         override val privateAccount = "Compte privé"
         override val signedInAs = "Connecté en tant que"
 
@@ -1556,6 +1634,7 @@ object AppStringsProvider {
         override val notesPlaceholder = "Notes ou détails supplémentaires..."
         override val validationAmountRequired = "Veuillez entrer un montant valide supérieur à 0"
         override val validationPersonRequired = "Veuillez sélectionner ou entrer le nom de la personne"
+        override val validationOwnerUnavailable = "Le propriétaire sélectionné est introuvable. Veuillez rouvrir ou restaurer ce client."
         override val cancel = "Annuler"
         override val save = "Enregistrer"
 
@@ -1592,6 +1671,8 @@ object AppStringsProvider {
         override val userIdLabel = "Identifiant utilisateur :"
         override val signInForCloudSync = "Connexion pour synchronisation"
         override val signOut = "Se déconnecter"
+        override val signOutConfirmTitle = "Se déconnecter ?"
+        override val signOutConfirmMessage = "Voulez-vous vraiment vous déconnecter ? La déconnexion supprimera votre code PIN de verrouillage de cet appareil."
         override val synchronizationTitle = "Synchronisation"
         override val done = "Terminé"
         override val editDisplayName = "Modifier le nom"
@@ -1771,8 +1852,20 @@ object AppStringsProvider {
         override val snackbarSyncDeferredRetry = "Synchronisation différée en raison du réseau. Nouvelle tentative automatique."
         override val errorSignInFailed = "Échec de la connexion. Veuillez vérifier vos informations."
         override val errorSignUpFailed = "Échec de l'inscription"
+        override val errorGenericAuth = "Une erreur d'authentification inattendue s'est produite. Veuillez réessayer."
         override val errorUnifiedLinkFailed = "Échec de la liaison du nouveau compte Google"
         override val errorTransactionDeleteFailed = "Échec de la suppression de la transaction"
+        override val debtErrorUnexpected = "Une erreur inattendue s'est produite. Veuillez réessayer."
+        override val debtErrorFirstNameEmpty = "Le prénom ne peut pas être vide."
+        override val debtErrorDuplicatePhone = "Une personne avec ce numéro de téléphone existe déjà dans vos contacts."
+        override val debtErrorRecordNotFound = "L'enregistrement n'existe plus."
+        override val debtErrorAmountPositive = "Le montant doit être supérieur à zéro."
+        override val debtErrorPersonRequired = "Veuillez sélectionner une personne."
+        override val debtErrorAmountBelowRepaid = "Le montant ne peut pas être inférieur au montant déjà remboursé."
+        override val debtErrorMoveToArchivedOrDeleted = "Impossible de déplacer la transaction vers une personne archivée ou supprimée."
+        override val debtErrorRepaymentPositive = "Le montant du remboursement doit être supérieur à zéro."
+        override val debtErrorTransactionNotFound = "Transaction introuvable."
+        override val debtErrorRepaymentExceedsRemaining = "Le montant du remboursement ne peut pas dépasser le solde restant de %s."
 
         // Group M — In-app banner & misc
         override val bannerUnifiedAccountTitle = "Changer l'e-mail et le compte Google lié"
@@ -1846,11 +1939,14 @@ object AppStringsProvider {
         override val appLockLockedOut = "Trop de tentatives. Réessayez dans %d minutes, ou réinitialisez via votre compte." // format: %d
         override val appLockForgotPin = "Code oublié ?"
         override val appLockResetViaAccount = "Réinitialiser via le compte"
+        override val appLockResetDialogBody = "Pour réinitialiser votre code PIN, vérifiez votre identité avec votre compte. Vous pourrez ensuite définir un nouveau code."
+        override val appLockResetConfirmButton = "Vérifier le compte"
         override val appLockSetPinTitle = "Définir le code"
         override val appLockConfirmPinTitle = "Confirmer le code"
         override val appLockEnterNewPin = "Entrez un nouveau code à 4 chiffres"
         override val appLockReenterPin = "Ré-entrez le code pour confirmer"
         override val appLockPinMismatch = "Les codes ne correspondent pas"
+        override val appLockPinTooSimple = "Ce code PIN est trop facile à deviner. Évitez les chiffres identiques ou consécutifs."
         override val appLockPinSetSuccess = "Code PIN défini avec succès"
         override val appLockRecoveryTitle = "Récupérer le code"
         override val appLockRecoveryPrompt = "Vérifiez votre identité pour définir un nouveau code"
@@ -1878,6 +1974,10 @@ object AppStringsProvider {
         // Group U — Accessibility contentDescriptions
         override val duyuniLogoContentDescription = "Logo Duyuni"
         override val backspaceContentDescription = "Effacer"
+        override val showPassword = "Afficher le mot de passe"
+        override val hidePassword = "Masquer le mot de passe"
+        override val moreOptions = "Plus d'options"
+        override val appLockPinDigitsEntered = "%1\$d chiffres sur %2\$d saisis"
 
         // Group V — AuthManager localized error messages
         override val authErrorFirebaseNotInitialized = "Session d'authentification Firebase indisponible. Veuillez vous reconnecter."

@@ -94,6 +94,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private var notificationTxIdState by mutableStateOf<String?>(null)
+    private var hasConsumedInitialNotificationIntent = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,13 +102,19 @@ class MainActivity : ComponentActivity() {
         if (BuildConfig.DEBUG) {
             android.util.Log.d("UnifiedFlowLog", "[MainActivity.onCreate] savedInstanceStateExists=${savedInstanceState != null}")
         }
-        notificationTxIdState = extractNotificationTxId(intent)
+        hasConsumedInitialNotificationIntent = savedInstanceState?.getBoolean(STATE_NOTIFICATION_INTENT_CONSUMED, false) ?: false
+        notificationTxIdState = if (hasConsumedInitialNotificationIntent) {
+            null
+        } else {
+            extractNotificationTxId(intent)
+        }
         enableEdgeToEdge()
         setContent {
             DainTheme {
                 DainApp(
                     pendingTxIdFromIntent = notificationTxIdState,
                     onConsumePendingTxIdIntent = {
+                        hasConsumedInitialNotificationIntent = true
                         notificationTxIdState = null
                         intent?.removeExtra(com.duyuni.app.notifications.DebtReminderReceiver.EXTRA_TX_ID)
                     }
@@ -116,13 +123,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_NOTIFICATION_INTENT_CONSUMED, hasConsumedInitialNotificationIntent)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        notificationTxIdState = extractNotificationTxId(intent)
+        val newTxId = extractNotificationTxId(intent)
+        if (newTxId != null) {
+            hasConsumedInitialNotificationIntent = false
+            notificationTxIdState = newTxId
+        }
     }
 
     companion object {
+        private const val STATE_NOTIFICATION_INTENT_CONSUMED = "notification_intent_consumed"
+
         internal fun extractNotificationTxId(intent: Intent?): String? {
             return intent
                 ?.getStringExtra(com.duyuni.app.notifications.DebtReminderReceiver.EXTRA_TX_ID)
@@ -275,22 +293,9 @@ fun DainApp(
         androidx.compose.ui.platform.LocalLayoutDirection provides layoutDirection,
         com.duyuni.app.util.LocalStrings provides strings
     ) {
-        // Request Notification permission on Android 13+
-        val notificationPermissionLauncher = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.RequestPermission()
-        ) { _ -> }
-
         LaunchedEffect(hasEnteredApp) {
             if (hasEnteredApp) {
                 viewModel.onAppEntered()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.POST_NOTIFICATIONS
-                    ) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
             }
         }
 
@@ -346,7 +351,9 @@ fun DainApp(
                         }
                     }
 
-                    val pendingNewEmail = viewModel.getPendingUnifiedEmail() ?: ""
+                    val pendingUnifiedEmail by viewModel.pendingUnifiedEmail.collectAsStateWithLifecycle()
+                    val isAuthLoading by viewModel.isAuthLoading.collectAsStateWithLifecycle()
+                    val pendingNewEmail = pendingUnifiedEmail ?: ""
                     if (isPendingUnified && isUnifiedEmailVerified && showUnifiedLoginPrompt) {
                         com.duyuni.app.ui.dialogs.UnifiedEmailConfirmedLoginPromptDialog(
                             newEmail = pendingNewEmail,
@@ -358,14 +365,15 @@ fun DainApp(
 
                     AuthScreen(
                         initialEmail = if (isPendingUnified) pendingNewEmail else "",
+                        isLoading = isAuthLoading,
                         onSignIn = { email, pass, onDone ->
-                            viewModel.signIn(email, pass, onDone)
+                            viewModel.signIn(email, pass, emitErrorSnackbar = false, onComplete = onDone)
                         },
                         onSignUp = { email, pass, onDone ->
-                            viewModel.signUp(email, pass, onDone)
+                            viewModel.signUp(email, pass, emitErrorSnackbar = false, onComplete = onDone)
                         },
                         onGoogleSignIn = { _, onDone ->
-                            viewModel.signInWithGoogle(onDone)
+                            viewModel.signInWithGoogle(emitErrorSnackbar = false, onComplete = onDone)
                         },
                         onSkip = {
                             viewModel.skipAuthentication()
@@ -644,8 +652,11 @@ private fun AuthenticatedDialogsHost(
 
     if (showAddPerson) {
         val editingPerson by viewModel.editingPerson.collectAsStateWithLifecycle()
+        val personDialogError by viewModel.personDialogError.collectAsStateWithLifecycle()
         AddEditPersonDialog(
             personToEdit = editingPerson,
+            externalError = personDialogError,
+            onClearExternalError = { viewModel.clearPersonDialogError() },
             onDismiss = {
                 viewModel.dismissAddPersonDialog()
             },
@@ -658,19 +669,45 @@ private fun AuthenticatedDialogsHost(
     if (showAddTransaction) {
         val editingTx by viewModel.editingTransaction.collectAsStateWithLifecycle()
         val people by viewModel.peopleWithBalances.collectAsStateWithLifecycle()
+        val archivedPeople by viewModel.archivedPeopleWithBalances.collectAsStateWithLifecycle()
         val preselectedPersonId by viewModel.preselectedPersonId.collectAsStateWithLifecycle()
         val preselectedTxType by viewModel.preselectedTransactionType.collectAsStateWithLifecycle()
         val isSavingTransaction by viewModel.isSavingTransaction.collectAsStateWithLifecycle()
+        val transactionDialogError by viewModel.transactionDialogError.collectAsStateWithLifecycle()
+        val targetOwnerId = editingTx?.personId ?: preselectedPersonId
+        val dialogPeople = remember(people, archivedPeople, targetOwnerId) {
+            if (targetOwnerId != null && people.none { it.person.id == targetOwnerId }) {
+                val archivedOwner = archivedPeople.find { it.person.id == targetOwnerId }
+                if (archivedOwner != null) listOf(archivedOwner) + people else people
+            } else {
+                people
+            }
+        }
+        val context = LocalContext.current
+        val notificationPermissionLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) { _ -> }
         AddEditTransactionDialog(
             transactionToEdit = editingTx,
-            peopleList = people,
+            peopleList = dialogPeople,
             preselectedPersonId = preselectedPersonId,
             defaultType = preselectedTxType,
             isSaving = isSavingTransaction,
+            externalError = transactionDialogError,
+            onClearExternalError = { viewModel.clearTransactionDialogError() },
             onDismiss = {
                 viewModel.dismissAddTransactionDialog()
             },
             onSave = { personId, personName, type, amount, date, dueDate, reminderDays, note, currencyCode ->
+                if (dueDate != null && reminderDays != null &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
                 viewModel.saveTransaction(
                     personId = personId,
                     personName = personName,
@@ -695,6 +732,7 @@ private fun AuthenticatedDialogsHost(
         val txForPayment by viewModel.transactionForPayment.collectAsStateWithLifecycle()
         val isRecordPaymentOverpaid by viewModel.isRecordPaymentOverpaid.collectAsStateWithLifecycle()
         val isSavingRepayment by viewModel.isSavingRepayment.collectAsStateWithLifecycle()
+        val repaymentDialogError by viewModel.repaymentDialogError.collectAsStateWithLifecycle()
         val item = txForPayment
         if (item != null) {
             RecordPaymentDialog(
@@ -702,6 +740,8 @@ private fun AuthenticatedDialogsHost(
                 currencyCode = item.transaction.currencyCode,
                 isSaving = isSavingRepayment,
                 isOverpaid = isRecordPaymentOverpaid,
+                externalError = repaymentDialogError,
+                onClearExternalError = { viewModel.clearRepaymentDialogError() },
                 onDismiss = {
                     viewModel.dismissRecordPayment()
                 },
@@ -720,16 +760,18 @@ private fun AuthenticatedDialogsHost(
     }
 
     if (showAuth) {
+        val authInitialTab by viewModel.authInitialTab.collectAsStateWithLifecycle()
         AuthDialog(
+            initialTab = authInitialTab,
             onDismiss = { viewModel.dismissAuthDialog() },
             onSignIn = { email, pass, onDone ->
-                viewModel.signIn(email, pass, onDone)
+                viewModel.signIn(email, pass, onComplete = onDone)
             },
             onSignUp = { email, pass, onDone ->
-                viewModel.signUp(email, pass, onDone)
+                viewModel.signUp(email, pass, onComplete = onDone)
             },
             onGoogleSignIn = { _, onDone ->
-                viewModel.signInWithGoogle(onDone)
+                viewModel.signInWithGoogle(onComplete = onDone)
             }
         )
     }
@@ -742,6 +784,8 @@ private fun AuthenticatedDialogsHost(
         val changeEmailState by viewModel.changeEmailState.collectAsStateWithLifecycle()
         val managePasswordState by viewModel.managePasswordState.collectAsStateWithLifecycle()
         val deleteAccountState by viewModel.deleteAccountState.collectAsStateWithLifecycle()
+        val isGoogleUser by viewModel.isGoogleUserState.collectAsStateWithLifecycle()
+        val hasPasswordProvider by viewModel.hasPasswordProviderState.collectAsStateWithLifecycle()
         SettingsDialog(
             session = session,
             syncState = syncState,
@@ -752,8 +796,8 @@ private fun AuthenticatedDialogsHost(
             onOpenAuth = { viewModel.openAuthDialog() },
             onSignOut = { viewModel.signOut() },
             onUpdateDisplayName = { newName -> viewModel.updateDisplayName(newName) { } },
-            isGoogleUser = viewModel.isGoogleUser(),
-            hasPasswordProvider = viewModel.hasPasswordProvider(),
+            isGoogleUser = isGoogleUser,
+            hasPasswordProvider = hasPasswordProvider,
             pendingEmail = pendingEmail,
             isPendingUnifiedAccountChange = isPendingUnified,
             onStartUnifiedAccountChange = { newEmail, pass, ctx ->
@@ -813,9 +857,10 @@ private fun AuthenticatedDialogsHost(
 
     if (showConfirmGoogleLinkDialog) {
         val pendingEmail by viewModel.pendingEmail.collectAsStateWithLifecycle()
+        val pendingUnifiedEmail by viewModel.pendingUnifiedEmail.collectAsStateWithLifecycle()
         val isLinkingGoogle by viewModel.isLinkingGoogle.collectAsStateWithLifecycle()
         val confirmGoogleLinkError by viewModel.confirmGoogleLinkError.collectAsStateWithLifecycle()
-        val newConfirmedEmail = viewModel.getPendingUnifiedEmail() ?: pendingEmail ?: session.email ?: ""
+        val newConfirmedEmail = pendingUnifiedEmail ?: pendingEmail ?: session.email ?: ""
         com.duyuni.app.ui.dialogs.ConfirmGoogleLinkDialog(
             newEmail = newConfirmedEmail,
             isLoading = isLinkingGoogle,
@@ -833,10 +878,10 @@ private fun AuthenticatedDialogsHost(
         GuestAccountRequiredDialog(
             onDismiss = { viewModel.dismissGuestAccountRequiredDialog() },
             onSignUp = {
-                viewModel.openAuthFromGuestPrompt()
+                viewModel.openSignUpFromGuestPrompt()
             },
             onSignIn = {
-                viewModel.openAuthFromGuestPrompt()
+                viewModel.openSignInFromGuestPrompt()
             }
         )
     }
@@ -866,7 +911,7 @@ private fun AuthenticatedDialogsHost(
                 },
                 text = {
                     Text(
-                        text = String.format(strings.updateAvailableDialogMessage, info.versionName),
+                        text = String.format(java.util.Locale.US, strings.updateAvailableDialogMessage, info.versionName),
                         style = MaterialTheme.typography.bodyMedium
                     )
                 },
@@ -898,8 +943,9 @@ private fun AppLockDialogsHost(viewModel: MainViewModel) {
 
     if (showAppLockRecovery) {
         val appLockRecoveryState by viewModel.appLockRecoveryState.collectAsStateWithLifecycle()
+        val isGoogleUser by viewModel.isGoogleUserState.collectAsStateWithLifecycle()
         AppLockRecoveryDialog(
-            isGoogleUser = viewModel.isGoogleUser(),
+            isGoogleUser = isGoogleUser,
             onDismiss = {
                 viewModel.dismissAppLockRecoveryDialog()
             },

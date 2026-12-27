@@ -83,7 +83,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.duyuni.app.model.DebtStatus
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.duyuni.app.model.DueState
 import com.duyuni.app.model.Person
 import com.duyuni.app.model.PersonWithBalance
@@ -123,7 +123,7 @@ fun PersonDetailScreen(
     val context = LocalContext.current
     val strings = LocalStrings.current
     val person = personWithBalance.person
-    val isBalancesHidden by AppPrivacyManager.isBalancesHidden.collectAsState()
+    val isBalancesHidden by AppPrivacyManager.isBalancesHidden.collectAsStateWithLifecycle()
 
     var selectedFilter by rememberSaveable { mutableStateOf(TransactionFilter.ALL) }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -215,7 +215,7 @@ fun PersonDetailScreen(
                 },
                 actions = {
                     IconButton(onClick = { menuExpanded = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = null)
+                        Icon(Icons.Default.MoreVert, contentDescription = strings.moreOptions)
                     }
                     DropdownMenu(
                         expanded = menuExpanded,

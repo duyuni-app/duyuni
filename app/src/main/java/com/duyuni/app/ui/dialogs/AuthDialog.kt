@@ -57,6 +57,7 @@ import com.duyuni.app.util.LocalStrings
 
 @Composable
 fun AuthDialog(
+    initialTab: Int = 0,
     onDismiss: () -> Unit,
     onSignIn: (email: String, pass: String, onDone: (Boolean, String?) -> Unit) -> Unit,
     onSignUp: (email: String, pass: String, onDone: (Boolean, String?) -> Unit) -> Unit,
@@ -65,7 +66,7 @@ fun AuthDialog(
     val strings = LocalStrings.current
     val context = LocalContext.current
 
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Sign In, 1 = Sign Up
+    var selectedTab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab) } // 0 = Sign In, 1 = Sign Up
     var email by rememberSaveable { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -75,6 +76,7 @@ import com.duyuni.app.util.LocalStrings
 
 @Composable
 fun AuthLoadingScreen() {
+    val strings = LocalStrings.current
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -103,7 +105,7 @@ fun AuthLoadingScreen() {
             }
             Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = "دَيْن",
+                text = strings.appName,
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
@@ -120,9 +122,12 @@ fun AuthLoadingScreen() {
     }
 }
 
+private val AUTH_EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$")
+
 @Composable
 fun AuthScreen(
     initialEmail: String = "",
+    isLoading: Boolean = false,
     onSignIn: (email: String, pass: String, onDone: (Boolean, String?) -> Unit) -> Unit,
     onSignUp: (email: String, pass: String, onDone: (Boolean, String?) -> Unit) -> Unit,
     onGoogleSignIn: (Context, onDone: (Boolean, String?) -> Unit) -> Unit,
@@ -136,12 +141,43 @@ fun AuthScreen(
     var email by rememberSaveable(initialEmail) { mutableStateOf(initialEmail) }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
-    var isLoading by remember { mutableStateOf(false) }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Duyuni Brand Colors for background accents (Deep purple & sky blue)
     val brandNavy = if (isDark) Color(0xFFA78BFA) else Color(0xFF6D28D9)
     val brandTeal = if (isDark) Color(0xFF38BDF8) else Color(0xFF0EA5E9)
+
+    val submitForm: () -> Unit = submit@{
+        if (isLoading) return@submit
+        val trimmedEmail = email.trim()
+        if (trimmedEmail.isBlank() || !AUTH_EMAIL_REGEX.matches(trimmedEmail)) {
+            errorMessage = strings.validationEmailInvalid
+            return@submit
+        }
+        if (password.length < 6) {
+            errorMessage = strings.validationPasswordShort
+            return@submit
+        }
+        if (selectedTab == 1 && password != confirmPassword) {
+            errorMessage = strings.errorPasswordMismatch
+            return@submit
+        }
+
+        errorMessage = null
+        if (selectedTab == 0) {
+            onSignIn(trimmedEmail, password) { success, err ->
+                if (!success) {
+                    errorMessage = err ?: strings.errorGenericAuth
+                }
+            }
+        } else {
+            onSignUp(trimmedEmail, password) { success, err ->
+                if (!success) {
+                    errorMessage = err ?: strings.errorGenericAuth
+                }
+            }
+        }
+    }
 
     Surface(
         modifier = Modifier
@@ -197,6 +233,7 @@ fun AuthScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .imePadding()
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 24.dp, vertical = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -243,7 +280,7 @@ fun AuthScreen(
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
-                                text = "ديـــوني • Duyuni",
+                                text = strings.brandBilingual,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -305,6 +342,9 @@ fun AuthScreen(
                                 keyboardType = KeyboardType.Email,
                                 imeAction = ImeAction.Next
                             ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { submitForm() }
+                            ),
                             colors = TextFieldDefaults.colors(
                                 focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
@@ -342,9 +382,7 @@ fun AuthScreen(
                                 imeAction = if (selectedTab == 1) ImeAction.Next else ImeAction.Done
                             ),
                             keyboardActions = KeyboardActions(
-                                onDone = {
-                                    // Submit action handled by primary button
-                                }
+                                onDone = { submitForm() }
                             ),
                             colors = TextFieldDefaults.colors(
                                 focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -368,7 +406,7 @@ fun AuthScreen(
                                     confirmPassword = it
                                     errorMessage = null
                                 },
-                                label = { Text(strings.passwordLabel) },
+                                label = { Text(strings.passwordConfirmLabel) },
                                 leadingIcon = {
                                     Icon(
                                         Icons.Default.Lock,
@@ -382,6 +420,9 @@ fun AuthScreen(
                                 keyboardOptions = KeyboardOptions(
                                     keyboardType = KeyboardType.Password,
                                     imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(
+                                    onDone = { submitForm() }
                                 ),
                                 colors = TextFieldDefaults.colors(
                                     focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -400,38 +441,7 @@ fun AuthScreen(
 
                         // Primary Submit Button
                         Button(
-                            onClick = {
-                                if (email.isBlank() || !email.contains("@")) {
-                                    errorMessage = strings.validationEmailInvalid
-                                    return@Button
-                                }
-                                if (password.length < 6) {
-                                    errorMessage = strings.validationPasswordShort
-                                    return@Button
-                                }
-                                if (selectedTab == 1 && password != confirmPassword) {
-                                    errorMessage = strings.errorPasswordMismatch
-                                    return@Button
-                                }
-
-                                isLoading = true
-                                errorMessage = null
-                                if (selectedTab == 0) {
-                                    onSignIn(email.trim(), password) { success, err ->
-                                        isLoading = false
-                                        if (!success) {
-                                            errorMessage = err ?: strings.validationEmailInvalid
-                                        }
-                                    }
-                                } else {
-                                    onSignUp(email.trim(), password) { success, err ->
-                                        isLoading = false
-                                        if (!success) {
-                                            errorMessage = err ?: strings.validationEmailInvalid
-                                        }
-                                    }
-                                }
-                            },
+                            onClick = submitForm,
                             enabled = !isLoading,
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -504,12 +514,11 @@ fun AuthScreen(
                         // Google Sign-In Button
                         OutlinedButton(
                             onClick = {
-                                isLoading = true
+                                if (isLoading) return@OutlinedButton
                                 errorMessage = null
                                 onGoogleSignIn(context) { success, err ->
-                                    isLoading = false
-                                    if (!success && err != null) {
-                                        errorMessage = err
+                                    if (!success) {
+                                        errorMessage = err ?: strings.errorGenericAuth
                                     }
                                 }
                             },

@@ -52,7 +52,7 @@ class DebtReminderReceiver : BroadcastReceiver() {
         val isValid = tx != null &&
             !tx.isDeleted &&
             tx.status != DebtStatus.PAID &&
-            (person == null || !person.isDeleted) &&
+            (person == null || (!person.isDeleted && !person.isArchived)) &&
             !activeUserId.isNullOrBlank() &&
             tx.userId == activeUserId
 

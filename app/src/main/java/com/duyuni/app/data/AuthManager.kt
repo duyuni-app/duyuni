@@ -198,6 +198,22 @@ class AuthManager(private val context: Context) {
     private val _isPendingUnifiedAccountChange = MutableStateFlow(prefs.getBoolean(KEY_PENDING_UNIFIED_CHANGE, false))
     val isPendingUnifiedAccountChange: StateFlow<Boolean> = _isPendingUnifiedAccountChange.asStateFlow()
 
+    private val _pendingUnifiedEmail = MutableStateFlow(prefs.getString(KEY_PENDING_UNIFIED_EMAIL, null))
+    val pendingUnifiedEmail: StateFlow<String?> = _pendingUnifiedEmail.asStateFlow()
+
+    private val _isGoogleUserFlow = MutableStateFlow(prefs.getBoolean(KEY_IS_GOOGLE_USER, false))
+    val isGoogleUserFlow: StateFlow<Boolean> = _isGoogleUserFlow.asStateFlow()
+
+    private val _hasPasswordProviderFlow = MutableStateFlow(
+        prefs.getBoolean(KEY_HAS_PASSWORD_PROVIDER, !prefs.getBoolean(KEY_IS_GOOGLE_USER, false))
+    )
+    val hasPasswordProviderFlow: StateFlow<Boolean> = _hasPasswordProviderFlow.asStateFlow()
+
+    fun refreshAuthProviderFlows() {
+        _isGoogleUserFlow.value = isGoogleUser()
+        _hasPasswordProviderFlow.value = hasPasswordProvider()
+    }
+
     fun isPendingUnifiedAccountChange(): Boolean = prefs.getBoolean(KEY_PENDING_UNIFIED_CHANGE, false)
 
     fun getPendingUnifiedEmail(): String? = prefs.getString(KEY_PENDING_UNIFIED_EMAIL, null)
@@ -210,6 +226,7 @@ class AuthManager(private val context: Context) {
             .remove(KEY_PENDING_UNIFIED_EMAIL)
             .remove(KEY_PENDING_UNIFIED_ORIGINAL_UID)
             .apply()
+        _pendingUnifiedEmail.value = null
     }
 
     fun isUnifiedEmailVerified(): Boolean {
@@ -645,6 +662,8 @@ class AuthManager(private val context: Context) {
             .putBoolean(KEY_IS_GOOGLE_USER, googleFlag)
             .putBoolean(KEY_HAS_PASSWORD_PROVIDER, hasPassword)
             .apply()
+        _isGoogleUserFlow.value = googleFlag
+        _hasPasswordProviderFlow.value = hasPassword
     }
 
     private fun clearSession(forceClearPendingUnified: Boolean = false) {
@@ -681,8 +700,10 @@ class AuthManager(private val context: Context) {
             editor.remove(KEY_PENDING_UNIFIED_ORIGINAL_UID)
             _pendingEmail.value = null
             _isPendingUnifiedAccountChange.value = false
+            _pendingUnifiedEmail.value = null
         }
         editor.commit()
+        refreshAuthProviderFlows()
     }
 
     private suspend fun updateFirebaseUserPhoto(photoUrl: String?) {
@@ -1935,6 +1956,7 @@ class AuthManager(private val context: Context) {
         }
         if (updateResult.isSuccess) {
             prefs.edit().putBoolean(KEY_HAS_PASSWORD_PROVIDER, true).apply()
+            _hasPasswordProviderFlow.value = true
         }
         return updateResult
     }
@@ -1953,6 +1975,7 @@ class AuthManager(private val context: Context) {
                 val res = customCreator(newPassword)
                 if (res.isSuccess) {
                     prefs.edit().putBoolean(KEY_HAS_PASSWORD_PROVIDER, true).apply()
+                    _hasPasswordProviderFlow.value = true
                 }
                 return res
             }
@@ -1990,6 +2013,7 @@ class AuthManager(private val context: Context) {
                 }
                 if (retryResult.isSuccess) {
                     prefs.edit().putBoolean(KEY_HAS_PASSWORD_PROVIDER, true).apply()
+                    _hasPasswordProviderFlow.value = true
                 }
                 return retryResult
             } else {
@@ -1998,6 +2022,7 @@ class AuthManager(private val context: Context) {
         }
 
         prefs.edit().putBoolean(KEY_HAS_PASSWORD_PROVIDER, true).apply()
+        _hasPasswordProviderFlow.value = true
         return Result.success(Unit)
     }
 
@@ -2100,6 +2125,7 @@ class AuthManager(private val context: Context) {
             editor.putString(KEY_PENDING_UNIFIED_ORIGINAL_UID, origUid)
         }
         editor.apply()
+        _pendingUnifiedEmail.value = sanitizedNewEmail
 
         return Result.success(
             EmailUpdateResult(
@@ -2159,6 +2185,7 @@ class AuthManager(private val context: Context) {
         if (pending.isNullOrBlank()) {
             setPendingUnifiedAccountChange(false)
             prefs.edit().remove(KEY_PENDING_UNIFIED_EMAIL).apply()
+            _pendingUnifiedEmail.value = null
             return Result.failure(AuthException(AuthError.NO_PENDING_ACCOUNT_CHANGE))
         }
 
@@ -2692,6 +2719,8 @@ class AuthManager(private val context: Context) {
                 .putBoolean(KEY_IS_GOOGLE_USER, true)
                 .putBoolean(KEY_HAS_PASSWORD_PROVIDER, true)
                 .apply()
+            _isGoogleUserFlow.value = true
+            _hasPasswordProviderFlow.value = true
 
             val updatedSession = UserSession(
                 userId = originalUid,

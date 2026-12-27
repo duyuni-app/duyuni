@@ -360,7 +360,7 @@ fun ChangeEmailDialog(
                             IconButton(onClick = { passwordVisible = !passwordVisible }) {
                                 Icon(
                                     imageVector = if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                    contentDescription = null
+                                    contentDescription = if (passwordVisible) strings.hidePassword else strings.showPassword
                                 )
                             }
                         },

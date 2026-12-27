@@ -6,6 +6,7 @@ package com.duyuni.app.util
  */
 enum class DialogMessageKey {
     PIN_MISMATCH,
+    PIN_TOO_SIMPLE,
     PIN_WRONG,
     APP_LOCK_RECOVERY_FAILED,
     EMAIL_REQUIRED,
@@ -29,6 +30,7 @@ enum class DialogMessageKey {
 
     fun resolve(strings: AppStrings): String = when (this) {
         PIN_MISMATCH -> strings.appLockPinMismatch
+        PIN_TOO_SIMPLE -> strings.appLockPinTooSimple
         PIN_WRONG -> strings.appLockPinWrong
         APP_LOCK_RECOVERY_FAILED -> strings.appLockRecoveryFailed
         EMAIL_REQUIRED -> strings.errorEmailRequired
